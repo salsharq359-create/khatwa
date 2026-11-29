@@ -29,6 +29,8 @@ _DEFAULTS: dict = {
     "achievements": [],
     "thoughts": [],
     "moods": [],
+    "reviews": [],
+    "tm_scores": {},
     "day": "",
     "skip": 0,
     "light_today": False,
@@ -179,10 +181,80 @@ class Store:
         self.save()
         return True
 
+    def update_mood_today(self, mood: int, energy: int) -> bool:
+        """يعدّل تسجيل اليوم (إذا موجود). يرجع False إذا ما فيه تسجيل اليوم."""
+        entry = self.mood_today()
+        if entry is None:
+            return False
+        entry["mood"] = min(5, max(1, int(mood)))
+        entry["energy"] = min(5, max(1, int(energy)))
+        self.save()
+        return True
+
     def recent_energy(self) -> list[int]:
         """آخر ٧ قيم للطاقة (الأقدم أول)."""
         last = self.data["moods"][:7]
         return [m["energy"] for m in reversed(last)]
+
+    # ---------- مراجعة الأسبوع ----------
+    def week_summary(self) -> dict:
+        """ملخص آخر ٧ أيام من البيانات المحفوظة (ما يخزّن شي، يحسبه كل مرة)."""
+        today = self._now().date()
+        start = (today - timedelta(days=6)).isoformat()
+        moods = [m for m in self.data["moods"] if m["at"][:10] >= start]
+        thoughts = [t for t in self.data["thoughts"] if t["at"][:10] >= start]
+        steps = [a for a in self.achievements if a["at"][:10] >= start]
+
+        def avg(key):
+            return round(sum(m[key] for m in moods) / len(moods), 1) if moods else None
+
+        best = max(moods, key=lambda m: (m["energy"], m["at"]), default=None)
+        return {
+            "week": f"{today.isocalendar()[0]}-W{today.isocalendar()[1]:02d}",
+            "active_days": self.week_count,
+            "steps": len(steps),
+            "minutes": sum(a["minutes"] for a in steps),
+            "thoughts": len(thoughts),
+            "mood_days": len(moods),
+            "mood_avg": avg("mood"),
+            "energy_avg": avg("energy"),
+            "best_energy_day": best["at"][:10] if best else None,
+        }
+
+    def review_this_week(self):
+        week = self.week_summary()["week"]
+        for r in self.data["reviews"]:
+            if r["week"] == week:
+                return r
+        return None
+
+    def save_review(self, note: str) -> bool:
+        """يحفظ مراجعة الأسبوع (مع لقطة من الأرقام). إذا انحفظت قبل، تتحدّث الملاحظة."""
+        summary = self.week_summary()
+        note = note.strip()
+        existing = self.review_this_week()
+        if existing is not None:
+            existing.update(summary=summary, note=note, at=self._now().isoformat(timespec="seconds"))
+        else:
+            self.data["reviews"].insert(
+                0, {"week": summary["week"], "summary": summary, "note": note,
+                    "at": self._now().isoformat(timespec="seconds")}
+            )
+        del self.data["reviews"][26:]  # نحتفظ بآخر نص سنة
+        self.save()
+        return True
+
+    # ---------- أخلاقيات التقنية ----------
+    def tm_best(self, meeting: int):
+        """أفضل نتيجة لاختبار اللقاء: (صح، المجموع) أو None."""
+        v = self.data["tm_scores"].get(str(meeting))
+        return tuple(v) if v else None
+
+    def tm_record(self, meeting: int, correct: int, total: int) -> None:
+        old = self.tm_best(meeting)
+        if old is None or correct > old[0]:
+            self.data["tm_scores"][str(meeting)] = [int(correct), int(total)]
+            self.save()
 
     # ---------- الإعدادات ----------
     def finish_onboarding(self, name: str, focus: str) -> None:

@@ -9,7 +9,9 @@ import flet as ft
 import flet_notifications as ftn
 
 from store import FOCUSES, Store
-from thoughts_ai import suggest
+import it_ethics
+from learn import LESSONS, SOURCE_NOTE
+from thoughts_ai import EXAMPLE_THOUGHTS, suggest
 
 BG = "#F6F3EE"
 INK = "#1F2A28"
@@ -33,7 +35,7 @@ DENIED_MESSAGE = "الإشعارات مقفلة. فعّلها من إعدادا�
 # الاثنين = 0 ... الأحد = 6
 WEEKDAY_LETTER = dict(zip(range(7), ["ن", "ث", "ر", "خ", "ج", "س", "ح"]))
 W500, W600, W700 = ft.FontWeight.W_500, ft.FontWeight.W_600, ft.FontWeight.W_700
-TABS = ["اليوم", "أفكار", "إنجازات", "مزاج"]
+TABS = ["اليوم", "أفكار", "إنجازات", "مزاج", "تعلّم"]
 
 
 def count_label(n: int, one: str, two: str, few: str, many: str) -> str:
@@ -106,6 +108,11 @@ class App:
         self.mood = 3
         self.energy = 3
         self.suggestion = None
+        self.editing_mood = False
+        self.open_lesson = None
+        self.learn_section = "lh"  # lh | tm
+        self.tm_meeting = None
+        self.tm_answers = {}
 
         # الحقول كائنات ثابتة عشان النص المكتوب ما يضيع لما نعيد الرسم.
         self.name_field = ft.TextField(hint_text="اكتب اسمك", filled=True, bgcolor=WHITE, border_radius=14)
@@ -116,6 +123,7 @@ class App:
         self.evidence_field = self._multiline("شنو الشي اللي يخليك تصدق الفكرة؟")
         self.alt_field = self._multiline("جملة أرحم وأقرب للحقيقة")
         self.step_field = self._multiline("شي تسويه في 5 دقايق")
+        self.review_field = self._multiline("شنو لاحظتي أو تعلمتي هذا الأسبوع؟")
 
         self.body = ft.Column(spacing=14, scroll=ft.ScrollMode.AUTO, expand=True)
         self.nav = ft.NavigationBar(
@@ -128,6 +136,7 @@ class App:
                 ft.NavigationBarDestination(icon=ft.Icons.EDIT_OUTLINED, selected_icon=ft.Icons.EDIT, label=TABS[1]),
                 ft.NavigationBarDestination(icon=ft.Icons.CHECK_CIRCLE_OUTLINE, selected_icon=ft.Icons.CHECK_CIRCLE, label=TABS[2]),
                 ft.NavigationBarDestination(icon=ft.Icons.MOOD_OUTLINED, selected_icon=ft.Icons.MOOD, label=TABS[3]),
+                ft.NavigationBarDestination(icon=ft.Icons.MENU_BOOK_OUTLINED, selected_icon=ft.Icons.MENU_BOOK, label=TABS[4]),
             ],
         )
 
@@ -170,7 +179,7 @@ class App:
         else:
             self.nav.selected_index = self.tab
             self.page.navigation_bar = self.nav
-            controls = [self.home_view, self.thoughts_view, self.achievements_view, self.mood_view][self.tab]()
+            controls = [self.home_view, self.thoughts_view, self.achievements_view, self.mood_view, self.learn_view][self.tab]()
         self.body.controls = controls
         self.page.update()
 
@@ -284,7 +293,8 @@ class App:
 
     def use_text(self, field, text: str):
         field.value = text
-        self.toast("انحطت في الخانة. عدّليها بكلامك.")
+        if field is not self.thought_field:
+            self.toast("انحطت في الخانة. عدّليها بكلامك.")
         self.render()
 
     def suggestion_cards(self):
@@ -319,11 +329,55 @@ class App:
         self.energy = v
         self.render()
 
+    def start_edit_mood(self, e=None):
+        today = self.store.mood_today()
+        if today:
+            self.mood, self.energy = today["mood"], today["energy"]
+            self.editing_mood = True
+        self.render()
+
+    def cancel_edit_mood(self, e=None):
+        self.editing_mood = False
+        self.render()
+
     def save_mood(self, e=None):
-        if self.store.add_mood(self.mood, self.energy):
+        if self.editing_mood:
+            self.store.update_mood_today(self.mood, self.energy)
+            self.editing_mood = False
+            self.toast("تعدّل تسجيل اليوم.")
+        elif self.store.add_mood(self.mood, self.energy):
             self.toast("انحفظ. نشوفك بكرة.")
         else:
             self.toast("سجّلتي اليوم من قبل. ارجعي بكرة.")
+        self.render()
+
+    def save_review(self, e=None):
+        self.store.save_review(self.review_field.value or "")
+        self.toast("انحفظت مراجعة الأسبوع.")
+        self.render()
+
+    def toggle_lesson(self, i: int):
+        self.open_lesson = None if self.open_lesson == i else i
+        self.render()
+
+    def set_section(self, name: str):
+        self.learn_section = name
+        self.tm_meeting = None
+        self.render()
+
+    def open_meeting(self, i):
+        self.tm_meeting = i
+        self.tm_answers = {}
+        self.render()
+
+    def answer_tm(self, q: int, choice: int):
+        if q in self.tm_answers:
+            return
+        self.tm_answers[q] = choice
+        quiz = it_ethics.MEETINGS[self.tm_meeting]["quiz"]
+        if len(self.tm_answers) == len(quiz):
+            right = sum(1 for k, c in self.tm_answers.items() if c == quiz[k][2])
+            self.store.tm_record(self.tm_meeting, right, len(quiz))
         self.render()
 
     def toggle_heavy(self, e):
@@ -451,6 +505,13 @@ class App:
             label("مفكرة الأفكار", 26, W700),
             label("3 أسئلة بس، وتشوف الفكرة بشكل ثاني.", 14, color=MUTED),
             card(ft.Column([label("الفكرة اللي في بالك", 14, W600, MUTED), self.thought_field], spacing=6), padding=16),
+            label("ما تدرين شنو تكتبين؟ جرّبي مثال:", 13, color=MUTED),
+            ft.Row(
+                wrap=True, spacing=8, run_spacing=8,
+                controls=[ft.Chip(label=ft.Text(t, size=13), show_checkmark=False,
+                                  on_click=lambda e, t=t: self.use_text(self.thought_field, t))
+                          for t in EXAMPLE_THOUGHTS],
+            ),
             big_button("اقترح لي بدائل", self.ask_suggestions, bg=MINT, fg=DARK_GREEN),
             *self.suggestion_cards(),
             self._question(1, "شنو الدليل؟", self.evidence_field),
@@ -497,6 +558,7 @@ class App:
                 bgcolor=MINT, border=False, padding=22, radius=24,
             ),
         ]
+        out += self.review_card()
         if not items:
             out.append(label("لسا ما فيه شي هنا. أول خطوة تسويها بتظهر هنا.", 14, color=MUTED,
                              text_align=ft.TextAlign.CENTER))
@@ -516,6 +578,106 @@ class App:
                     padding=14, radius=18,
                 )
             )
+        return out
+
+    def review_card(self):
+        s = self.store
+        w = s.week_summary()
+        saved = s.review_this_week()
+        if saved is not None and not self.review_field.value:
+            self.review_field.value = saved["note"]
+        mood = "لسا ما سجّلتي" if w["mood_avg"] is None else f"{w['mood_avg']} من 5"
+        energy = "—" if w["energy_avg"] is None else f"{w['energy_avg']} من 5"
+        rows = [
+            label("مراجعة الأسبوع", 18, W700, DARK_GREEN),
+            label(f"أيام فيها خطوة: {w['active_days']} من 7", 14, color=SUB),
+            label(f"عدد الخطوات: {w['steps']} ({minutes_text(w['minutes'])})", 14, color=SUB),
+            label(f"أفكار راجعتيها: {w['thoughts']}", 14, color=SUB),
+            label(f"متوسط المزاج: {mood}، والطاقة: {energy}", 14, color=SUB),
+            self.review_field,
+            big_button("حدّثي المراجعة" if saved else "احفظي مراجعة الأسبوع", self.save_review),
+        ]
+        out = [card(ft.Column(rows, spacing=8), bgcolor=MINT, border=False, padding=18, radius=20)]
+        past = [r for r in s.data["reviews"] if saved is None or r["week"] != saved["week"]][:4]
+        if past:
+            out.append(label("مراجعات سابقة", 14, W600, MUTED))
+            for r in past:
+                sm = r["summary"]
+                lines = [label(f"{self._day_label(r['at'])}: {sm['active_days']} أيام فيها خطوة، {sm['steps']} خطوة", 14, W600)]
+                if r["note"]:
+                    lines.append(label(r["note"], 14, color=SUB))
+                out.append(card(ft.Column(lines, spacing=4), padding=14, radius=16))
+        return out
+
+    def tm_view(self):
+        if self.tm_meeting is None:
+            out = [label(it_ethics.COURSE_TITLE, 20, W700, DARK_GREEN),
+                   label("7 لقاءات: ملخص ومصطلحات واختبار قصير لكل لقاء.", 14, color=MUTED)]
+            for i, m in enumerate(it_ethics.MEETINGS):
+                best = self.store.tm_best(i)
+                sub = f"أفضل نتيجة: {best[0]} من {best[1]}" if best else "لسا ما جربتي الاختبار"
+                out.append(card(
+                    ft.Row([ft.Column([label(m["title"], 15, W600), label(sub, 13, color=MUTED)], spacing=4, expand=True),
+                            ft.Icon(ft.Icons.CHEVRON_LEFT, color=DARK_GREEN)]),
+                    padding=14, radius=16, ink=True, on_click=lambda e, i=i: self.open_meeting(i)))
+            out.append(label(it_ethics.NOTE, 12, color=MUTED))
+            return out
+        m = it_ethics.MEETINGS[self.tm_meeting]
+        out = [ft.Row([label(m["title"], 18, W700, expand=True),
+                       ft.TextButton(content="رجوع", on_click=lambda e: self.open_meeting(None))]),
+               label("الملخص", 14, W600, MUTED)]
+        out += [card(label("• " + p, 14, color=SUB), padding=12, radius=14) for p in m["points"]]
+        out.append(label("مصطلحات", 14, W600, MUTED))
+        out += [card(ft.Column([label(en, 15, W700, DARK_GREEN), label(ar, 14, color=SUB)], spacing=2),
+                     bgcolor=MINT, border=False, padding=12, radius=14) for en, ar in m["terms"]]
+        out.append(label("اختبار قصير", 14, W600, MUTED))
+        for qi, (text, opts, correct, why) in enumerate(m["quiz"]):
+            chosen = self.tm_answers.get(qi)
+            out.append(label(f"{qi + 1}. {text}", 15, W600))
+            for oi, opt in enumerate(opts):
+                bg, mark = WHITE, ""
+                if chosen is not None:
+                    if oi == correct:
+                        bg, mark = SOFT, "✓ "
+                    elif oi == chosen:
+                        bg, mark = "#F6DDD6", "✗ "
+                out.append(card(label(mark + opt, 14, color=INK), bgcolor=bg, padding=12, radius=14, ink=True,
+                                on_click=lambda e, qi=qi, oi=oi: self.answer_tm(qi, oi)))
+            if chosen is not None:
+                out.append(label(("صح. " if chosen == correct else "مو صح. ") + why, 13, color=SUB))
+        if len(self.tm_answers) == len(m["quiz"]):
+            right = sum(1 for k, c in self.tm_answers.items() if c == m["quiz"][k][2])
+            out.append(card(label(f"نتيجتك: {right} من {len(m['quiz'])}", 16, W700, DARK_GREEN),
+                            bgcolor=MINT, border=False, padding=14, radius=16))
+            out.append(big_button("أعيدي الاختبار", lambda e: self.open_meeting(self.tm_meeting)))
+        return out
+
+    def learn_view(self):
+        chips = ft.Row(spacing=10, controls=[
+            ft.Chip(label=ft.Text(t), selected=(self.learn_section == k), show_checkmark=False,
+                    selected_color=MINT, on_click=lambda e, k=k: self.set_section(k))
+            for k, t in (("lh", "العجز المتعلم"), ("tm", "أخلاقيات التقنية"))])
+        if self.learn_section == "tm":
+            return [label("تعلّم", 26, W700), chips, *self.tm_view()]
+        out = [
+            label("تعلّم", 26, W700),
+            chips,
+            label("فكرة العجز المتعلم بشكل مبسّط، عشان تفهمين شنو يصير وكيف يتغيّر.", 14, color=MUTED),
+        ]
+        for i, (title, paras, tip) in enumerate(LESSONS):
+            is_open = self.open_lesson == i
+            head = ft.Row(
+                [label(title, 16, W600, expand=True),
+                 ft.Icon(ft.Icons.EXPAND_LESS if is_open else ft.Icons.EXPAND_MORE, color=DARK_GREEN)],
+            )
+            body = [head]
+            if is_open:
+                body += [label(p, 15, color=SUB) for p in paras]
+                body.append(card(label("تمرين صغير: " + tip, 14, W600, DARK_GREEN),
+                                 bgcolor=MINT, border=False, padding=12, radius=14))
+            out.append(card(ft.Column(body, spacing=10), padding=16, radius=18, ink=True,
+                            on_click=lambda e, i=i: self.toggle_lesson(i)))
+        out.append(label(SOURCE_NOTE, 12, color=MUTED))
         return out
 
     def _scale(self, title, value, on_pick, low, high):
@@ -541,18 +703,20 @@ class App:
 
     def mood_view(self):
         done = self.store.mood_today()
+        editing = bool(done) and self.editing_mood
         items = [
             label("مزاجي وطاقتي", 26, W700),
             label("تسجيل واحد باليوم، عشان تعرف شنو يرفع طاقتك.", 14, color=MUTED),
         ]
-        if done:
-            items.append(card(
+        if done and not editing:
+            items.append(ft.Row([card(
                 ft.Column([
                     label("سجّلتي اليوم", 18, W700, DARK_GREEN),
                     label(f"المزاج {done['mood']} من 5، والطاقة {done['energy']} من 5.", 15, color=SUB),
-                    label("ارجعي بكرة لتسجيل جديد.", 14, color=MUTED),
+                    label("ارجعي بكرة لتسجيل جديد، أو عدّلي تسجيل اليوم لو تغيّر شعورك.", 14, color=MUTED),
+                    ft.TextButton(content="عدّلي تسجيل اليوم", on_click=self.start_edit_mood),
                 ], spacing=6),
-                bgcolor=MINT, border=False, padding=18, radius=18))
+                bgcolor=MINT, border=False, padding=18, radius=18, expand=True)]))
         else:
             items += [
                 self._scale("كيف مزاجك الحين؟", self.mood, self.set_mood, "ثقيل", "ممتاز"),
@@ -563,14 +727,19 @@ class App:
             last = len(energy) - 1
             bars = ft.Row(
                 height=96, spacing=8, vertical_alignment=ft.CrossAxisAlignment.END,
+                alignment=ft.MainAxisAlignment.START,
                 controls=[
-                    ft.Container(expand=True, height=16 * e, border_radius=8, bgcolor=GREEN if i == last else BAR)
+                    ft.Container(width=34, height=16 * e, border_radius=8, bgcolor=GREEN if i == last else BAR)
                     for i, e in enumerate(energy)
                 ],
             )
             items.append(card(ft.Column([label("طاقتك آخر التسجيلات", 16, W600), bars], spacing=12), padding=18))
         if not done:
             items.append(big_button("احفظ", self.save_mood))
+        elif editing:
+            items.append(big_button("احفظ التعديل", self.save_mood))
+            items.append(ft.Row([ft.TextButton(content="إلغاء", on_click=self.cancel_edit_mood)],
+                                alignment=ft.MainAxisAlignment.CENTER))
         return items
 
     def settings_view(self):
