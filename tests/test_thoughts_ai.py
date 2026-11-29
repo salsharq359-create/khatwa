@@ -33,3 +33,13 @@ def test_crisis_text_returns_safety_message_not_alternatives():
     s = suggest("ابي اموت")
     assert s.crisis and "112" in s.message
     assert not s.alternatives and not s.steps
+
+
+def test_new_patterns_and_examples():
+    from thoughts_ai import EXAMPLE_THOUGHTS, suggest
+    titles = lambda t: [a for a, _ in suggest(t).patterns]
+    assert "نقص مهارة مو نقص قدرة" in titles("أنا عاجزة عن التسويق وسبب فشلي جهلي")
+    assert "إرجاع النتيجة للحظ بدل الجهد" in titles("نجحت بس بالحظ")
+    assert "قلق الاختبار" in titles("أخاف من الامتحان وأنسى كل شي")
+    for t in EXAMPLE_THOUGHTS:
+        assert not suggest(t).crisis and suggest(t).alternatives

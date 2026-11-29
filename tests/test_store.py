@@ -160,3 +160,24 @@ def test_all_tasks_are_small_and_nonempty():
         for t in pool:
             assert t.title and t.hint
             assert 1 <= t.minutes <= 5
+
+
+def test_update_mood_today_and_week_summary(tmp_path):
+    from datetime import datetime
+    from store import Store
+    now = [datetime(2026, 11, 22, 9, 0)]
+    s = Store(tmp_path / "s.json", now=lambda: now[0])
+    assert s.update_mood_today(3, 3) is False
+    s.add_mood(2, 4)
+    assert s.update_mood_today(9, 0) is True          # يتقيّد بين 1 و5
+    assert s.mood_today()["mood"] == 5 and s.mood_today()["energy"] == 1
+    s.complete_today()
+    s.add_thought("ما أقدر", "", "", "خطوة")
+    w = s.week_summary()
+    assert w["active_days"] == 1 and w["thoughts"] == 1 and w["mood_avg"] == 5.0 and w["mood_days"] == 1
+    assert s.review_this_week() is None
+    s.save_review("  ملاحظة ")
+    s.save_review("ملاحظة محدثة")                    # نفس الأسبوع: يتحدث بدون تكرار
+    assert len(s.data["reviews"]) == 1 and s.review_this_week()["note"] == "ملاحظة محدثة"
+    s2 = Store(tmp_path / "s.json", now=lambda: now[0])  # يبقى بعد إعادة التشغيل
+    assert s2.review_this_week()["summary"]["steps"] == w["steps"]

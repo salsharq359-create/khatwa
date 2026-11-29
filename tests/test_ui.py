@@ -74,7 +74,7 @@ def test_welcome_then_home(tmp_path):
 
 def test_every_screen_builds(tmp_path):
     app, page, store, _ = make(tmp_path)
-    for i in range(4):
+    for i in range(5):
         app.goto_tab(i)
         assert app.body.controls, f"tab {i} is empty"
     app.open_settings()
@@ -119,6 +119,9 @@ def test_mood_save_and_chart(tmp_path):
     app.set_energy(2)
     app.save_mood()
     assert store.data["moods"][0]["mood"] == 5 and store.recent_energy() == [2]
+    app.set_mood(1)
+    app.save_mood()                       # ثاني مرة بنفس اليوم: ما يتغير شي
+    assert len(store.data["moods"]) == 1 and store.data["moods"][0]["mood"] == 5
     app.goto_tab(3)
 
 
@@ -183,3 +186,100 @@ def test_reminder_errors_never_crash(tmp_path):
 )
 def test_format_time(h, m, expected):
     assert app_module.format_time(h, m) == expected
+
+
+def test_suggestions_flow_fills_fields(tmp_path):
+    from datetime import datetime
+    store = Store(tmp_path / "s.json", now=lambda: datetime(2026, 11, 20, 10, 0))
+    app = app_module.App(StubPage(), store, FakeNotifications())
+    app.start()
+    app.thought_field.value = "أنا عاجزة"
+    app.ask_suggestions()
+    cards = app.suggestion_cards()
+    assert app.suggestion is not None and cards
+    app.use_text(app.alt_field, app.suggestion.alternatives[0])
+    assert app.alt_field.value == app.suggestion.alternatives[0]
+    app.save_thought()
+    assert app.suggestion is None
+    app.thought_field.value = "ابي اموت"
+    app.ask_suggestions()
+    assert app.suggestion.crisis
+    app.screen, app.tab = "tabs", 1
+    app.render()
+
+
+def test_arabic_counts():
+    assert app_module.days_text(1) == "يوم واحد"
+    assert app_module.days_text(2) == "يومان"
+    assert app_module.days_text(5) == "5 أيام"
+    assert app_module.days_text(11) == "11 يوم"
+    assert app_module.minutes_text(1) == "دقيقة وحدة"
+    assert app_module.minutes_text(5) == "5 دقايق"
+
+
+def test_edit_today_mood(tmp_path):
+    app, _, store, _ = make(tmp_path)
+    app.goto_tab(3)
+    app.set_mood(2)
+    app.set_energy(2)
+    app.save_mood()
+    app.start_edit_mood()
+    assert app.editing_mood and (app.mood, app.energy) == (2, 2)
+    app.set_mood(4)
+    app.save_mood()
+    assert not app.editing_mood
+    assert len(store.data["moods"]) == 1 and store.data["moods"][0]["mood"] == 4
+    app.start_edit_mood()
+    app.cancel_edit_mood()
+    assert not app.editing_mood
+
+
+def test_weekly_review_and_learn_screens(tmp_path):
+    app, _, store, _ = make(tmp_path)
+    app.complete()
+    app.goto_tab(2)
+    app.review_field.value = "تعلمت إن الخطوة الصغيرة تكفي"
+    app.save_review()
+    assert store.review_this_week()["note"] == "تعلمت إن الخطوة الصغيرة تكفي"
+    app.goto_tab(4)
+    for i in range(len(app_module.LESSONS)):
+        app.toggle_lesson(i)
+        assert app.open_lesson == i and app.body.controls
+    app.toggle_lesson(len(app_module.LESSONS) - 1)
+    assert app.open_lesson is None
+
+
+def test_example_thought_fills_field(tmp_path):
+    app, _, _, _ = make(tmp_path)
+    app.use_text(app.thought_field, app_module.EXAMPLE_THOUGHTS[0])
+    assert app.thought_field.value == app_module.EXAMPLE_THOUGHTS[0]
+
+
+def test_it_ethics_flow(tmp_path):
+    app, _, store, _ = make(tmp_path)
+    app.goto_tab(4)
+    app.set_section("tm")
+    assert app.body.controls
+    for i in range(len(app_module.it_ethics.MEETINGS)):
+        app.open_meeting(i)
+        quiz = app_module.it_ethics.MEETINGS[i]["quiz"]
+        for qi, q in enumerate(quiz):
+            app.answer_tm(qi, q[2])          # كلها صح
+        assert store.tm_best(i) == (len(quiz), len(quiz))
+        assert app.body.controls
+    app.open_meeting(0)
+    app.answer_tm(0, 3)                       # خطأ: ما يخفض أفضل نتيجة
+    app.answer_tm(0, 0)                       # ما يتغير الجواب بعد ما انجاب
+    assert app.tm_answers[0] == 3
+    assert store.tm_best(0)[0] == 3
+    app.set_section("lh")
+    assert app.tm_meeting is None
+
+
+def test_it_ethics_content_valid():
+    from it_ethics import MEETINGS
+    assert len(MEETINGS) == 7
+    for m in MEETINGS:
+        assert m["points"] and m["terms"] and len(m["quiz"]) == 3
+        for text, opts, ans, why in m["quiz"]:
+            assert len(opts) == 4 and 0 <= ans < 4 and why
