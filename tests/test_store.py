@@ -181,3 +181,23 @@ def test_update_mood_today_and_week_summary(tmp_path):
     assert len(s.data["reviews"]) == 1 and s.review_this_week()["note"] == "ملاحظة محدثة"
     s2 = Store(tmp_path / "s.json", now=lambda: now[0])  # يبقى بعد إعادة التشغيل
     assert s2.review_this_week()["summary"]["steps"] == w["steps"]
+
+
+def test_plan_rotates_and_prunes(tmp_path):
+    from datetime import datetime, timedelta
+    from daily_plan import plan_for
+    clock = [datetime(2026, 12, 1, 9, 0)]
+    from store import Store
+    s = Store(tmp_path / "p.json", now=lambda: clock[0])
+    seen = set()
+    for _ in range(20):
+        ids = [i for i, *_ in s.plan_today()]
+        assert len(ids) == len(set(ids)) == 3
+        seen.update(ids)
+        s.toggle_plan(ids[0])
+        clock[0] += timedelta(days=1)
+    assert len(seen) >= 8                                   # التمارين تتبدل
+    assert len(s.data["plan_done"]) <= 14                   # يحتفظ بآخر 14 يوم
+    assert len(plan_for(clock[0].date(), heavy=True)) == 2
+    s2 = Store(tmp_path / "p.json", now=lambda: clock[0])
+    assert s2.data["plan_done"] == s.data["plan_done"]      # تنحفظ

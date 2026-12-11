@@ -283,3 +283,61 @@ def test_it_ethics_content_valid():
         assert m["points"] and m["terms"] and len(m["quiz"]) == 3
         for text, opts, ans, why in m["quiz"]:
             assert len(opts) == 4 and 0 <= ans < 4 and why
+
+
+def test_examples_toggle(tmp_path):
+    app, _, _, _ = make(tmp_path)
+    app.goto_tab(1)
+    app.toggle_examples()
+    assert app.show_examples and app.body.controls
+    app.toggle_examples()
+    assert not app.show_examples
+
+
+def test_daily_plan_card_and_toggle(tmp_path):
+    app, _, store, _ = make(tmp_path)
+    items = store.plan_today()
+    assert len(items) == 3 and items[0][0] == "mood_log"
+    app.toggle_plan("mood_log")
+    assert store.plan_progress()[0] == 1
+    app.toggle_plan("mood_log")
+    assert store.plan_progress()[0] == 0
+    app.toggle_plan("nonsense")
+    assert store.plan_progress()[0] == 0
+    for pid, *_ in items:
+        app.toggle_plan(pid)
+    assert store.plan_progress() == (3, 3)
+    app.goto_tab(0)
+    assert app.body.controls
+    store.set_heavy_day(True)
+    assert len(store.plan_today()) == 2
+
+
+def test_mood_reminder_schedules_separately(tmp_path):
+    app, _, store, notes = make(tmp_path)
+    asyncio.run(app.toggle_mood_reminder(switch_event(True)))
+    assert store.mood_reminder_on is True
+    scheduled = [c for c in notes.calls if c[0] == "schedule" and c[1] == app_module.MOOD_REMINDER_ID]
+    assert scheduled and (scheduled[-1][2]["when"].hour, scheduled[-1][2]["when"].minute) == (21, 0)
+    app.pick_mood_time()
+    picked = SimpleNamespace(control=SimpleNamespace(value=__import__("datetime").time(20, 15)))
+    asyncio.run(app.page.dialogs[-1].on_change(picked))
+    assert (store.mood_reminder_hour, store.mood_reminder_minute) == (20, 15)
+    asyncio.run(app.toggle_mood_reminder(switch_event(False)))
+    assert ("cancel", app_module.MOOD_REMINDER_ID) in notes.calls and store.mood_reminder_on is False
+
+
+def test_mood_and_energy_charts(tmp_path):
+    from datetime import datetime as dt, timedelta
+    clock = [dt(2026, 12, 1, 9, 0)]
+    store = Store(tmp_path / "c.json", now=lambda: clock[0])
+    store.finish_onboarding("x", FOCUSES[0])
+    for m, e in ((2, 3), (4, 5), (3, 1)):
+        store.add_mood(m, e)
+        clock[0] += timedelta(days=1)
+    assert [v for _, v in store.recent_series("mood")] == [2, 4, 3]
+    assert [v for _, v in store.recent_series("energy")] == [3, 5, 1]
+    app = app_module.App(StubPage(), store, FakeNotifications())
+    app.start()
+    app.goto_tab(3)
+    assert app.body.controls
