@@ -7,12 +7,14 @@
 """
 from __future__ import annotations
 
+import copy
 import json
 import os
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Callable
 
+from daily_plan import ALL_IDS, plan_for
 from tasks import LIGHT_TASKS, TASKS_BY_FOCUS, StepTask  # noqa: F401
 
 FOCUSES = ["الدراسة", "الشغل", "الحياة بشكل عام"]
@@ -31,6 +33,10 @@ _DEFAULTS: dict = {
     "moods": [],
     "reviews": [],
     "tm_scores": {},
+    "plan_done": {},
+    "mood_reminder_on": False,
+    "mood_reminder_hour": 21,
+    "mood_reminder_minute": 0,
     "day": "",
     "skip": 0,
     "light_today": False,
@@ -61,7 +67,7 @@ class Store:
 
     # ---------- التخزين ----------
     def _load(self) -> dict:
-        data = {k: list(v) if isinstance(v, list) else v for k, v in _DEFAULTS.items()}
+        data = {k: copy.deepcopy(v) for k, v in _DEFAULTS.items()}
         try:
             loaded = json.loads(self.path.read_text(encoding="utf-8"))
             if isinstance(loaded, dict):
@@ -191,6 +197,11 @@ class Store:
         self.save()
         return True
 
+    def recent_series(self, key: str, n: int = 7) -> list:
+        """آخر n تسجيلات لمفتاح (mood/energy): [(تاريخ ISO، قيمة)] الأقدم أول."""
+        last = self.data["moods"][:n]
+        return [(m["at"][:10], m[key]) for m in reversed(last)]
+
     def recent_energy(self) -> list[int]:
         """آخر ٧ قيم للطاقة (الأقدم أول)."""
         last = self.data["moods"][:7]
@@ -244,6 +255,34 @@ class Store:
         self.save()
         return True
 
+    # ---------- برنامج اليوم ----------
+    def plan_today(self) -> list:
+        """[(id، نص، تبويب، زر، تم؟)] لتمارين اليوم."""
+        today = self._now().date()
+        done = set(self.data["plan_done"].get(today.isoformat(), []))
+        return [(i, text, tab, btn, i in done) for i, text, tab, btn in plan_for(today, self.data["heavy_day"])]
+
+    def toggle_plan(self, plan_id: str) -> bool:
+        """يقلب حالة التمرين. يرجع الحالة الجديدة، أو False لو الـid مو معروف."""
+        if plan_id not in ALL_IDS:
+            return False
+        key = self._now().date().isoformat()
+        done = self.data["plan_done"].setdefault(key, [])
+        if plan_id in done:
+            done.remove(plan_id)
+            new = False
+        else:
+            done.append(plan_id)
+            new = True
+        for old in sorted(self.data["plan_done"])[:-14]:   # نحتفظ بآخر 14 يوم
+            del self.data["plan_done"][old]
+        self.save()
+        return new
+
+    def plan_progress(self) -> tuple:
+        items = self.plan_today()
+        return sum(1 for it in items if it[4]), len(items)
+
     # ---------- أخلاقيات التقنية ----------
     def tm_best(self, meeting: int):
         """أفضل نتيجة لاختبار اللقاء: (صح، المجموع) أو None."""
@@ -269,6 +308,15 @@ class Store:
 
     def set_reminder_on(self, value: bool) -> None:
         self.data["reminder_on"] = bool(value)
+        self.save()
+
+    def set_mood_reminder_on(self, value: bool) -> None:
+        self.data["mood_reminder_on"] = bool(value)
+        self.save()
+
+    def set_mood_reminder_time(self, hour: int, minute: int) -> None:
+        self.data["mood_reminder_hour"] = int(hour) % 24
+        self.data["mood_reminder_minute"] = int(minute) % 60
         self.save()
 
     def set_reminder_time(self, hour: int, minute: int) -> None:

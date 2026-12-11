@@ -29,7 +29,10 @@ BAR = "#5E9F8E"
 
 REMINDER_ID = 1
 REMINDER_TITLE = "خطوة اليوم"
-REMINDER_BODY = "خطوة صغيرة بس، دقايق معدودة. تعال شوف شنو اليوم."
+REMINDER_BODY = "برنامج اليوم جاهز: خطوة صغيرة وتمارين خفيفة. دقايق معدودة بس."
+MOOD_REMINDER_ID = 2
+MOOD_REMINDER_TITLE = "مزاجك وطاقتك"
+MOOD_REMINDER_BODY = "سجّلي مزاجك وطاقتك اليوم، ثواني بس."
 DENIED_MESSAGE = "الإشعارات مقفلة. فعّلها من إعدادات الجهاز لو تبي التذكير."
 
 # الاثنين = 0 ... الأحد = 6
@@ -110,6 +113,7 @@ class App:
         self.suggestion = None
         self.editing_mood = False
         self.open_lesson = None
+        self.show_examples = False
         self.learn_section = "lh"  # lh | tm
         self.tm_meeting = None
         self.tm_answers = {}
@@ -192,56 +196,71 @@ class App:
         self.render()
 
     # ---------- التذكير ----------
-    async def apply_reminder(self):
-        """يجدول التذكير اليومي (أو يلغيه). أي فشل يتجاهل بدون ما يوقف التطبيق."""
+    async def _schedule_daily(self, rid, on, hour, minute, title, body):
+        """يجدول إشعار يومي بنفس الوقت (أو يلغيه). أي فشل يتجاهل بدون ما يوقف التطبيق."""
         try:
-            if not self.store.reminder_on:
-                await self.notifications.cancel(REMINDER_ID)
+            if not on:
+                await self.notifications.cancel(rid)
                 return
             now = datetime.now()
-            when = now.replace(hour=self.store.reminder_hour, minute=self.store.reminder_minute, second=0, microsecond=0)
+            when = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
             if when <= now:
                 when += timedelta(days=1)
             await self.notifications.schedule(
-                REMINDER_ID,
-                when=when,
-                title=REMINDER_TITLE,
-                body=REMINDER_BODY,
+                rid, when=when, title=title, body=body,
                 match_components=ftn.DateTimeComponents.TIME,
             )
         except Exception as ex:  # noqa: BLE001
             print(f"reminder error: {ex}")
 
-    async def toggle_reminder(self, e):
-        if e.control.value:
+    async def apply_reminder(self):
+        s = self.store
+        await self._schedule_daily(MOOD_REMINDER_ID, s.mood_reminder_on, s.mood_reminder_hour,
+                                   s.mood_reminder_minute, MOOD_REMINDER_TITLE, MOOD_REMINDER_BODY)
+        await self._schedule_daily(REMINDER_ID, s.reminder_on, s.reminder_hour, s.reminder_minute,
+                                   REMINDER_TITLE, REMINDER_BODY)
+
+    async def _toggle(self, value, setter):
+        if value:
             try:
                 granted = await self.notifications.request_permissions()
             except Exception as ex:  # noqa: BLE001
                 print(f"permission error: {ex}")
                 granted = False
             if not granted:
-                self.store.set_reminder_on(False)
+                setter(False)
                 self.render()
                 self.toast(DENIED_MESSAGE)
                 return
-            self.store.set_reminder_on(True)
+            setter(True)
         else:
-            self.store.set_reminder_on(False)
+            setter(False)
         await self.apply_reminder()
         self.render()
 
-    def pick_time(self, e=None):
+    async def toggle_reminder(self, e):
+        await self._toggle(e.control.value, self.store.set_reminder_on)
+
+    async def toggle_mood_reminder(self, e):
+        await self._toggle(e.control.value, self.store.set_mood_reminder_on)
+
+    def _time_picker(self, hour, minute, setter):
         async def changed(ev):
             t = ev.control.value
             if t is None:
                 return
-            self.store.set_reminder_time(t.hour, t.minute)
+            setter(t.hour, t.minute)
             await self.apply_reminder()
             self.render()
 
-        self.page.show_dialog(
-            ft.TimePicker(value=time(self.store.reminder_hour, self.store.reminder_minute), on_change=changed)
-        )
+        self.page.show_dialog(ft.TimePicker(value=time(hour, minute), on_change=changed))
+
+    def pick_time(self, e=None):
+        self._time_picker(self.store.reminder_hour, self.store.reminder_minute, self.store.set_reminder_time)
+
+    def pick_mood_time(self, e=None):
+        self._time_picker(self.store.mood_reminder_hour, self.store.mood_reminder_minute,
+                          self.store.set_mood_reminder_time)
 
     # ---------- الإجراءات ----------
     def start_app(self, e=None):
@@ -351,9 +370,17 @@ class App:
             self.toast("سجّلتي اليوم من قبل. ارجعي بكرة.")
         self.render()
 
+    def toggle_plan(self, plan_id: str):
+        self.store.toggle_plan(plan_id)
+        self.render()
+
     def save_review(self, e=None):
         self.store.save_review(self.review_field.value or "")
         self.toast("انحفظت مراجعة الأسبوع.")
+        self.render()
+
+    def toggle_examples(self, e=None):
+        self.show_examples = not self.show_examples
         self.render()
 
     def toggle_lesson(self, i: int):
@@ -461,6 +488,7 @@ class App:
         return [
             header,
             card(ft.Column(task_items, spacing=14), bgcolor=GREEN, border=False, padding=24, radius=24),
+            self.plan_card(),
             card(
                 ft.Column(
                     [
@@ -483,6 +511,29 @@ class App:
                 bgcolor=MINT, border=False, padding=16, ink=True, on_click=lambda e: self.goto_tab(1),
             ),
         ]
+
+    def plan_card(self):
+        done_n, total = self.store.plan_progress()
+        rows = []
+        for pid, text, tab, btn, done in self.store.plan_today():
+            controls = [
+                ft.Icon(ft.Icons.CHECK_CIRCLE if done else ft.Icons.RADIO_BUTTON_UNCHECKED,
+                        color=GREEN if done else MUTED, size=26),
+                label(text, 14, color=MUTED if done else INK, expand=True),
+            ]
+            if tab is not None and not done:
+                controls.append(ft.TextButton(content=btn, on_click=lambda e, t=tab: self.goto_tab(t)))
+            rows.append(ft.Container(
+                content=ft.Row(controls, spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                ink=True, border_radius=12, padding=ft.Padding.symmetric(vertical=6),
+                on_click=lambda e, pid=pid: self.toggle_plan(pid),
+            ))
+        head = ft.Row(
+            [label("برنامج اليوم", 16, W700, expand=True),
+             label("كملتيه 🎉" if done_n == total else f"{done_n} من {total}", 14, color=MUTED)],
+        )
+        return card(ft.Column([head, label("تمارين صغيرة من فكرة العجز المتعلم: اضغطي على التمرين إذا خلصتيه.", 13, color=MUTED),
+                               *rows], spacing=6), padding=18)
 
     def _question(self, n, text, field):
         return ft.Column(
@@ -510,8 +561,9 @@ class App:
                 wrap=True, spacing=8, run_spacing=8,
                 controls=[ft.Chip(label=ft.Text(t, size=13), show_checkmark=False,
                                   on_click=lambda e, t=t: self.use_text(self.thought_field, t))
-                          for t in EXAMPLE_THOUGHTS],
+                          for t in (EXAMPLE_THOUGHTS if self.show_examples else EXAMPLE_THOUGHTS[:3])],
             ),
+            ft.TextButton(content="أمثلة أقل" if self.show_examples else "أمثلة أكثر", on_click=self.toggle_examples),
             big_button("اقترح لي بدائل", self.ask_suggestions, bg=MINT, fg=DARK_GREEN),
             *self.suggestion_cards(),
             self._question(1, "شنو الدليل؟", self.evidence_field),
@@ -722,18 +774,10 @@ class App:
                 self._scale("كيف مزاجك الحين؟", self.mood, self.set_mood, "ثقيل", "ممتاز"),
                 self._scale("وطاقتك؟", self.energy, self.set_energy, "مرهق", "نشيط"),
             ]
-        energy = self.store.recent_energy()
-        if energy:
-            last = len(energy) - 1
-            bars = ft.Row(
-                height=96, spacing=8, vertical_alignment=ft.CrossAxisAlignment.END,
-                alignment=ft.MainAxisAlignment.START,
-                controls=[
-                    ft.Container(width=34, height=16 * e, border_radius=8, bgcolor=GREEN if i == last else BAR)
-                    for i, e in enumerate(energy)
-                ],
-            )
-            items.append(card(ft.Column([label("طاقتك آخر التسجيلات", 16, W600), bars], spacing=12), padding=18))
+        for title, key in (("مزاجك آخر التسجيلات", "mood"), ("طاقتك آخر التسجيلات", "energy")):
+            series = self.store.recent_series(key)
+            if series:
+                items.append(self._bar_card(title, series))
         if not done:
             items.append(big_button("احفظ", self.save_mood))
         elif editing:
@@ -741,6 +785,21 @@ class App:
             items.append(ft.Row([ft.TextButton(content="إلغاء", on_click=self.cancel_edit_mood)],
                                 alignment=ft.MainAxisAlignment.CENTER))
         return items
+
+    def _bar_card(self, title, series):
+        last = len(series) - 1
+        cols = []
+        for i, (iso, v) in enumerate(series):
+            letter = WEEKDAY_LETTER[datetime.fromisoformat(iso).weekday()]
+            cols.append(ft.Column(
+                [ft.Container(width=34, height=16 * v, border_radius=8, bgcolor=GREEN if i == last else BAR),
+                 label(letter, 12, color=MUTED)],
+                spacing=4, horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                alignment=ft.MainAxisAlignment.END,
+            ))
+        bars = ft.Row(height=116, spacing=8, vertical_alignment=ft.CrossAxisAlignment.END,
+                      alignment=ft.MainAxisAlignment.START, controls=cols)
+        return card(ft.Column([label(title, 16, W600), bars], spacing=12), padding=18)
 
     def settings_view(self):
         s = self.store
@@ -757,6 +816,18 @@ class App:
                                 ft.OutlinedButton(
                                     content=format_time(s.reminder_hour, s.reminder_minute),
                                     disabled=not s.reminder_on, on_click=self.pick_time,
+                                ),
+                            ]
+                        ),
+                        ft.Divider(height=1, color=LINE),
+                        self._switch_row("تذكير المزاج", "تسجيل المزاج والطاقة مساءً", s.mood_reminder_on,
+                                         self.toggle_mood_reminder),
+                        ft.Row(
+                            [
+                                label("وقت تذكير المزاج", 16, W600, expand=True),
+                                ft.OutlinedButton(
+                                    content=format_time(s.mood_reminder_hour, s.mood_reminder_minute),
+                                    disabled=not s.mood_reminder_on, on_click=self.pick_mood_time,
                                 ),
                             ]
                         ),
