@@ -31,6 +31,9 @@ class StubPage:
     def show_dialog(self, dialog):
         self.dialogs.append(dialog)
 
+    def pop_dialog(self):
+        return self.dialogs.pop() if self.dialogs else None
+
 
 class FakeNotifications:
     def __init__(self, grant=True):
@@ -262,27 +265,17 @@ def test_it_ethics_flow(tmp_path):
     assert app.body.controls
     for i in range(len(app_module.it_ethics.MEETINGS)):
         app.open_meeting(i)
-        quiz = app_module.it_ethics.MEETINGS[i]["quiz"]
-        for qi, q in enumerate(quiz):
-            app.answer_tm(qi, q[2])          # كلها صح
-        assert store.tm_best(i) == (len(quiz), len(quiz))
         assert app.body.controls
-    app.open_meeting(0)
-    app.answer_tm(0, 3)                       # خطأ: ما يخفض أفضل نتيجة
-    app.answer_tm(0, 0)                       # ما يتغير الجواب بعد ما انجاب
-    assert app.tm_answers[0] == 3
-    assert store.tm_best(0)[0] == 3
     app.set_section("lh")
     assert app.tm_meeting is None
 
 
 def test_it_ethics_content_valid():
     from it_ethics import MEETINGS
-    assert len(MEETINGS) == 7
+    assert [m["id"] for m in MEETINGS] == ["privacy", "ip", "quality"]
     for m in MEETINGS:
-        assert m["points"] and m["terms"] and len(m["quiz"]) == 3
-        for text, opts, ans, why in m["quiz"]:
-            assert len(opts) == 4 and 0 <= ans < 4 and why
+        assert m["points"] and m["terms"] and "quiz" not in m
+
 
 
 def test_examples_toggle(tmp_path):
@@ -341,3 +334,74 @@ def test_mood_and_energy_charts(tmp_path):
     app.start()
     app.goto_tab(3)
     assert app.body.controls
+
+
+def test_lock_screen_and_unlock(tmp_path):
+    app, _, store, _ = make(tmp_path)
+    store.set_pin("2468")
+    app.lock()
+    assert app.locked and app.body.controls
+    app.pin_field.value = "0000"
+    app.unlock()
+    assert app.locked and app.pin_error
+    app.pin_field.value = "2468"
+    app.unlock()
+    assert not app.locked and app.pin_error == ""
+
+
+def test_lifecycle_hide_locks_only_with_pin(tmp_path):
+    app, _, store, _ = make(tmp_path)
+    ev = SimpleNamespace(state=ft.AppLifecycleState.HIDE)
+    app.on_lifecycle(ev)
+    assert not app.locked                       # بدون رمز ما يقفل
+    store.set_pin("1357")
+    app.on_lifecycle(ev)
+    assert app.locked
+
+
+def test_pin_setup_validation_and_removal(tmp_path):
+    app, _, store, _ = make(tmp_path)
+    app.open_pin()
+    app.pin_new.value, app.pin_again.value = "12", "12"
+    app.save_pin()
+    assert not store.has_pin and app.pin_error
+    app.pin_new.value, app.pin_again.value = "1234", "4321"
+    app.save_pin()
+    assert not store.has_pin
+    app.pin_new.value, app.pin_again.value = "1234", "1234"
+    app.save_pin()
+    assert store.has_pin and app.screen == "settings"
+    app.remove_pin()
+    assert not store.has_pin and not app.locked
+
+
+def test_about_screen_and_erase_flow(tmp_path):
+    app, page, store, _ = make(tmp_path)
+    app.open_about()
+    assert app.screen == "about" and app.body.controls
+    app.ask_erase()
+    dialog = page.dialogs[-1]
+    asyncio.run(dialog.actions[1].on_click(None))
+    assert dialog not in page.dialogs
+    assert not store.onboarded and app.screen == "tabs"
+
+
+def test_confidence_program(tmp_path):
+    import program
+    app, _, store, _ = make(tmp_path)
+    app.complete()
+    app.goto_tab(4)
+    app.set_section("cf")
+    for mode in ("daily", "weekly", "monthly", "yearly", "ways", "book", "sos"):
+        app.set_prog_mode(mode)
+        assert app.body.controls
+    app.set_prog_mode("daily")
+    first = program.DAILY_IDS[0]
+    app.toggle_prog(first)
+    assert first in store.prog_done_today()
+    app.toggle_prog(first)
+    assert first not in store.prog_done_today()
+    assert store.toggle_prog("nope") is False
+    assert len(program.CHAPTERS) >= 50 and len(program.FIFTEEN) == 15
+    store.erase_all()
+    assert store.prog_done_today() == set()
