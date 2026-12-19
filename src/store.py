@@ -8,6 +8,8 @@
 from __future__ import annotations
 
 import copy
+import hashlib
+import hmac
 import json
 import os
 from datetime import date, datetime, timedelta
@@ -32,15 +34,35 @@ _DEFAULTS: dict = {
     "thoughts": [],
     "moods": [],
     "reviews": [],
-    "tm_scores": {},
     "plan_done": {},
+    "prog_done": {},
     "mood_reminder_on": False,
     "mood_reminder_hour": 21,
     "mood_reminder_minute": 0,
     "day": "",
     "skip": 0,
     "light_today": False,
+    "pin_hash": "",
+    "pin_salt": "",
+    "pin_fails": 0,
+    "pin_locked_until": "",
 }
+
+# حدود الطول للمدخلات (حماية من نصوص ضخمة تنفخ الملف أو تبطّئ التطبيق)
+MAX_NAME = 40
+MAX_TEXT = 1000
+MAX_STEP = 200
+PIN_MIN, PIN_MAX = 4, 6
+PIN_TRIES = 5
+PIN_LOCK_SECONDS = 60
+PIN_ITERATIONS = 200_000
+_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
+
+
+def clip(text, limit: int) -> str:
+    """ينظّف النص: يشيل الرموز المخفية ويقصّه للحد."""
+    text = "".join(ch for ch in str(text or "") if ch in "\n\t" or ch.isprintable())
+    return text.strip()[:limit]
 
 
 def default_path() -> Path:
@@ -75,16 +97,93 @@ class Store:
                     # نقبل القيمة بس إذا نوعها نفس نوع الافتراضي (ملف تالف ما يكسر التطبيق)
                     if key in loaded and type(loaded[key]) is type(_DEFAULTS[key]):
                         data[key] = loaded[key]
-        except (OSError, ValueError):
+        except FileNotFoundError:
             pass
+        except (OSError, ValueError):
+            self._quarantine()          # ملف تالف: نحفظه جنب ونبدأ نظيف بدل ما نخسره بصمت
+        for key in ("name",):
+            data[key] = clip(data[key], MAX_NAME)
         if data["focus"] not in TASKS_BY_FOCUS:
             data["focus"] = FOCUSES[0]
         return data
 
+    def _quarantine(self) -> None:
+        try:
+            self.path.replace(self.path.with_suffix(".corrupt"))
+        except OSError:
+            pass
+
     def save(self) -> None:
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(self.data, ensure_ascii=False), encoding="utf-8")
+        try:
+            os.chmod(tmp, 0o600)        # القراءة والكتابة لصاحب التطبيق بس
+        except OSError:
+            pass
         tmp.replace(self.path)
+
+    # ---------- قفل التطبيق (رمز) ----------
+    @property
+    def has_pin(self) -> bool:
+        return bool(self.data["pin_hash"])
+
+    @staticmethod
+    def valid_pin(pin: str) -> bool:
+        pin = str(pin or "").translate(_DIGITS)
+        return pin.isascii() and pin.isdigit() and PIN_MIN <= len(pin) <= PIN_MAX
+
+    @staticmethod
+    def _hash_pin(pin: str, salt: bytes) -> str:
+        return hashlib.pbkdf2_hmac("sha256", pin.encode(), salt, PIN_ITERATIONS).hex()
+
+    def set_pin(self, pin: str) -> bool:
+        if not self.valid_pin(pin):
+            return False
+        pin = str(pin).translate(_DIGITS)
+        salt = os.urandom(16)
+        self.data.update(pin_salt=salt.hex(), pin_hash=self._hash_pin(pin, salt), pin_fails=0, pin_locked_until="")
+        self.save()
+        return True
+
+    def clear_pin(self) -> None:
+        self.data.update(pin_hash="", pin_salt="", pin_fails=0, pin_locked_until="")
+        self.save()
+
+    def pin_lock_remaining(self) -> int:
+        """كم ثانية باقية على فك القفل بعد محاولات خاطئة (0 = مفتوح)."""
+        until = self.data["pin_locked_until"]
+        if not until:
+            return 0
+        try:
+            left = (datetime.fromisoformat(until) - self._now()).total_seconds()
+        except ValueError:
+            return 0
+        return max(0, int(left + 0.999))
+
+    def check_pin(self, pin: str) -> bool:
+        if not self.has_pin or self.pin_lock_remaining() > 0:
+            return False
+        pin = str(pin or "").translate(_DIGITS)
+        ok = hmac.compare_digest(
+            self._hash_pin(pin, bytes.fromhex(self.data["pin_salt"])), self.data["pin_hash"]
+        )
+        if ok:
+            self.data.update(pin_fails=0, pin_locked_until="")
+        else:
+            fails = self.data["pin_fails"] + 1
+            if fails >= PIN_TRIES:
+                until = self._now() + timedelta(seconds=PIN_LOCK_SECONDS)
+                self.data.update(pin_fails=0, pin_locked_until=until.isoformat(timespec="seconds"))
+            else:
+                self.data["pin_fails"] = fails
+        self.save()
+        return ok
+
+    def erase_all(self) -> None:
+        """يحذف كل بيانات المستخدم ويرجع التطبيق كأنه جديد."""
+        self.data = {k: copy.deepcopy(v) for k, v in _DEFAULTS.items()}
+        self.save()
+        self._roll_day()
 
     def _roll_day(self) -> None:
         today = self._now().date().isoformat()
@@ -147,22 +246,24 @@ class Store:
 
     # ---------- الأفكار ----------
     def add_thought(self, thought: str, evidence: str, alternative: str, step: str) -> bool:
-        thought = thought.strip()
+        thought = clip(thought, MAX_TEXT)
+        evidence, alternative, step = clip(evidence, MAX_TEXT), clip(alternative, MAX_TEXT), clip(step, MAX_STEP)
         if not thought:
             return False
         self.data["thoughts"].insert(
             0,
             {
                 "thought": thought,
-                "evidence": evidence.strip(),
-                "alternative": alternative.strip(),
-                "step": step.strip(),
+                "evidence": evidence,
+                "alternative": alternative,
+                "step": step,
                 "at": self._now().isoformat(timespec="seconds"),
             },
         )
         # كتابة الفكرة ومراجعتها فعل بحد ذاته: تنحسب إنجاز إذا كتب الخطوة الصغيرة.
-        if step.strip():
+        if step:
             self._add_achievement(LIGHT_ACHIEVEMENT, 3)
+        del self.data["thoughts"][500:]
         self.save()
         return True
 
@@ -242,7 +343,7 @@ class Store:
     def save_review(self, note: str) -> bool:
         """يحفظ مراجعة الأسبوع (مع لقطة من الأرقام). إذا انحفظت قبل، تتحدّث الملاحظة."""
         summary = self.week_summary()
-        note = note.strip()
+        note = clip(note, MAX_TEXT)
         existing = self.review_this_week()
         if existing is not None:
             existing.update(summary=summary, note=note, at=self._now().isoformat(timespec="seconds"))
@@ -260,6 +361,14 @@ class Store:
         """[(id، نص، تبويب، زر، تم؟)] لتمارين اليوم."""
         today = self._now().date()
         done = set(self.data["plan_done"].get(today.isoformat(), []))
+        iso = today.isoformat()
+        # تمارين يقدر التطبيق يتحقق منها بنفسه، فتنعلّم تلقائيًا
+        if self.mood_today() is not None:
+            done.add("mood_log")
+        if any(t["at"][:10] == iso for t in self.data["thoughts"]):
+            done.update({"check_thought", "reframe_failure"})
+        if any(a["at"][:10] == iso for a in self.achievements):
+            done.update({"effort_log", "credit_effort"})
         return [(i, text, tab, btn, i in done) for i, text, tab, btn in plan_for(today, self.data["heavy_day"])]
 
     def toggle_plan(self, plan_id: str) -> bool:
@@ -279,25 +388,34 @@ class Store:
         self.save()
         return new
 
+    # ---------- برنامج الثقة (يومي) ----------
+    def prog_done_today(self) -> set:
+        return set(self.data["prog_done"].get(self._now().date().isoformat(), []))
+
+    def toggle_prog(self, item_id: str) -> bool:
+        from program import DAILY_IDS
+        if item_id not in DAILY_IDS:
+            return False
+        done = self.data["prog_done"].setdefault(self._now().date().isoformat(), [])
+        if item_id in done:
+            done.remove(item_id)
+            new = False
+        else:
+            done.append(item_id)
+            new = True
+        for old in sorted(self.data["prog_done"])[:-30]:
+            del self.data["prog_done"][old]
+        self.save()
+        return new
+
     def plan_progress(self) -> tuple:
         items = self.plan_today()
         return sum(1 for it in items if it[4]), len(items)
 
     # ---------- أخلاقيات التقنية ----------
-    def tm_best(self, meeting: int):
-        """أفضل نتيجة لاختبار اللقاء: (صح، المجموع) أو None."""
-        v = self.data["tm_scores"].get(str(meeting))
-        return tuple(v) if v else None
-
-    def tm_record(self, meeting: int, correct: int, total: int) -> None:
-        old = self.tm_best(meeting)
-        if old is None or correct > old[0]:
-            self.data["tm_scores"][str(meeting)] = [int(correct), int(total)]
-            self.save()
-
     # ---------- الإعدادات ----------
     def finish_onboarding(self, name: str, focus: str) -> None:
-        self.data["name"] = name.strip()
+        self.data["name"] = clip(name, MAX_NAME)
         self.data["focus"] = focus if focus in TASKS_BY_FOCUS else FOCUSES[0]
         self.data["onboarded"] = True
         self.save()

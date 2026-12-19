@@ -10,6 +10,7 @@ import flet_notifications as ftn
 
 from store import FOCUSES, Store
 import it_ethics
+import legal
 from learn import LESSONS, SOURCE_NOTE
 from thoughts_ai import EXAMPLE_THOUGHTS, suggest
 
@@ -114,9 +115,15 @@ class App:
         self.editing_mood = False
         self.open_lesson = None
         self.show_examples = False
-        self.learn_section = "lh"  # lh | tm
+        self.learn_section = "lh"  # lh | tm | cf
+        self.prog_mode = "daily"
+        self.open_chapters = False
         self.tm_meeting = None
-        self.tm_answers = {}
+        self.locked = store.has_pin
+        self.pin_error = ""
+        self.pin_field = self._pin_field("الرمز")
+        self.pin_new = self._pin_field("رمز جديد (4 إلى 6 أرقام)")
+        self.pin_again = self._pin_field("أعيدي كتابة الرمز")
 
         # الحقول كائنات ثابتة عشان النص المكتوب ما يضيع لما نعيد الرسم.
         self.name_field = ft.TextField(hint_text="اكتب اسمك", filled=True, bgcolor=WHITE, border_radius=14)
@@ -145,6 +152,13 @@ class App:
         )
 
     @staticmethod
+    def _pin_field(hint):
+        return ft.TextField(
+            hint_text=hint, password=True, can_reveal_password=True, keyboard_type=ft.KeyboardType.NUMBER,
+            max_length=6, filled=True, bgcolor=WHITE, border_radius=14, text_align=ft.TextAlign.CENTER,
+        )
+
+    @staticmethod
     def _multiline(hint):
         return ft.TextField(
             hint_text=hint, multiline=True, min_lines=2, max_lines=3,
@@ -170,16 +184,68 @@ class App:
                 ),
             )
         )
+        try:  # يقفل التطبيق لما يروح للخلفية
+            p.on_app_lifecycle_state_change = self.on_lifecycle
+        except Exception:  # noqa: BLE001
+            pass
         self.render()
+
+    def on_lifecycle(self, e):
+        state = getattr(e, "state", None)
+        if state in (ft.AppLifecycleState.HIDE, ft.AppLifecycleState.PAUSE) and self.store.has_pin:
+            self.lock()
+
+    def lock(self):
+        if self.store.has_pin:
+            self.locked = True
+            self.pin_field.value = ""
+            self.pin_error = ""
+            self.render()
+
+    def unlock(self, e=None):
+        s = self.store
+        wait = s.pin_lock_remaining()
+        if wait:
+            self.pin_error = f"انتظري {wait} ثانية وجرّبي مرة ثانية."
+        elif s.check_pin(self.pin_field.value or ""):
+            self.locked, self.pin_error = False, ""
+        elif s.pin_lock_remaining():
+            self.pin_error = "محاولات كثيرة. انتظري دقيقة."
+        else:
+            self.pin_error = "الرمز مو صحيح."
+        self.pin_field.value = ""
+        self.render()
+
+    def lock_view(self):
+        return [
+            ft.Container(height=60),
+            ft.Icon(ft.Icons.LOCK_OUTLINE, size=48, color=GREEN),
+            label("خطوة مقفلة", 26, W700),
+            label("اكتبي الرمز عشان تفتحين.", 14, color=MUTED),
+            self.pin_field,
+            label(self.pin_error, 13, color="#B3402A") if self.pin_error else ft.Container(height=0),
+            big_button("افتحي", self.unlock),
+        ]
 
     def render(self):
         s = self.store
+        if self.locked and s.has_pin:
+            self.page.navigation_bar = None
+            self.body.controls = self.lock_view()
+            self.page.update()
+            return
         if not s.onboarded:
             self.page.navigation_bar = None
             controls = self.welcome_view()
         elif self.screen == "settings":
             self.page.navigation_bar = None
             controls = self.settings_view()
+        elif self.screen == "pin":
+            self.page.navigation_bar = None
+            controls = self.pin_view()
+        elif self.screen == "about":
+            self.page.navigation_bar = None
+            controls = self.about_view()
         else:
             self.nav.selected_index = self.tab
             self.page.navigation_bar = self.nav
@@ -287,6 +353,65 @@ class App:
         self.screen = "tabs"
         self.render()
 
+    def back_settings(self, e=None):
+        self.screen = "settings"
+        self.render()
+
+    def open_about(self, e=None):
+        self.screen = "about"
+        self.render()
+
+    def open_pin(self, e=None):
+        self.pin_new.value = self.pin_again.value = ""
+        self.pin_error = ""
+        self.screen = "pin"
+        self.render()
+
+    def save_pin(self, e=None):
+        a, b = self.pin_new.value or "", self.pin_again.value or ""
+        if not self.store.valid_pin(a):
+            self.pin_error = "الرمز لازم يكون من 4 إلى 6 أرقام."
+        elif a != b:
+            self.pin_error = "الرمزان مو متطابقين."
+        else:
+            self.store.set_pin(a)
+            self.pin_error = ""
+            self.screen = "settings"
+            self.toast("تفعّل قفل التطبيق.")
+        self.render()
+
+    def remove_pin(self, e=None):
+        self.store.clear_pin()
+        self.locked = False
+        self.toast("انلغى قفل التطبيق.")
+        self.render()
+
+    def ask_erase(self, e=None):
+        async def confirm(ev):
+            self.page.pop_dialog()
+            await self.erase_all()
+
+        def cancel(ev):
+            self.page.pop_dialog()
+
+        self.page.show_dialog(ft.AlertDialog(
+            title=ft.Text("حذف كل بياناتك؟"),
+            content=ft.Text("بينحذف كل شي: الأفكار والمزاج والإنجازات والمراجعات والإعدادات. ما نقدر نرجعها."),
+            actions=[ft.TextButton(content="إلغاء", on_click=cancel),
+                     ft.TextButton(content="احذف كل شي", on_click=confirm)],
+        ))
+
+    async def erase_all(self):
+        self.store.erase_all()
+        self.locked = False
+        self.suggestion = None
+        self.screen, self.tab = "tabs", 0
+        for f in (self.name_field, self.thought_field, self.evidence_field, self.alt_field,
+                  self.step_field, self.review_field, self.pin_field, self.pin_new, self.pin_again):
+            f.value = ""
+        self.render()
+        await self.apply_reminder()
+
     def save_thought(self, e=None):
         ok = self.store.add_thought(
             self.thought_field.value or "",
@@ -392,19 +517,16 @@ class App:
         self.tm_meeting = None
         self.render()
 
-    def open_meeting(self, i):
-        self.tm_meeting = i
-        self.tm_answers = {}
+    def set_prog_mode(self, name: str):
+        self.prog_mode = name
         self.render()
 
-    def answer_tm(self, q: int, choice: int):
-        if q in self.tm_answers:
-            return
-        self.tm_answers[q] = choice
-        quiz = it_ethics.MEETINGS[self.tm_meeting]["quiz"]
-        if len(self.tm_answers) == len(quiz):
-            right = sum(1 for k, c in self.tm_answers.items() if c == quiz[k][2])
-            self.store.tm_record(self.tm_meeting, right, len(quiz))
+    def toggle_prog(self, item_id: str):
+        self.store.toggle_prog(item_id)
+        self.render()
+
+    def open_meeting(self, i):
+        self.tm_meeting = i
         self.render()
 
     def toggle_heavy(self, e):
@@ -664,10 +786,9 @@ class App:
     def tm_view(self):
         if self.tm_meeting is None:
             out = [label(it_ethics.COURSE_TITLE, 20, W700, DARK_GREEN),
-                   label("7 لقاءات: ملخص ومصطلحات واختبار قصير لكل لقاء.", 14, color=MUTED)]
+                   label("3 مواضيع: ملخص ومصطلحات لكل موضوع.", 14, color=MUTED)]
             for i, m in enumerate(it_ethics.MEETINGS):
-                best = self.store.tm_best(i)
-                sub = f"أفضل نتيجة: {best[0]} من {best[1]}" if best else "لسا ما جربتي الاختبار"
+                sub = f"{len(m['points'])} نقاط، {len(m['terms'])} مصطلحات"
                 out.append(card(
                     ft.Row([ft.Column([label(m["title"], 15, W600), label(sub, 13, color=MUTED)], spacing=4, expand=True),
                             ft.Icon(ft.Icons.CHEVRON_LEFT, color=DARK_GREEN)]),
@@ -682,35 +803,91 @@ class App:
         out.append(label("مصطلحات", 14, W600, MUTED))
         out += [card(ft.Column([label(en, 15, W700, DARK_GREEN), label(ar, 14, color=SUB)], spacing=2),
                      bgcolor=MINT, border=False, padding=12, radius=14) for en, ar in m["terms"]]
-        out.append(label("اختبار قصير", 14, W600, MUTED))
-        for qi, (text, opts, correct, why) in enumerate(m["quiz"]):
-            chosen = self.tm_answers.get(qi)
-            out.append(label(f"{qi + 1}. {text}", 15, W600))
-            for oi, opt in enumerate(opts):
-                bg, mark = WHITE, ""
-                if chosen is not None:
-                    if oi == correct:
-                        bg, mark = SOFT, "✓ "
-                    elif oi == chosen:
-                        bg, mark = "#F6DDD6", "✗ "
-                out.append(card(label(mark + opt, 14, color=INK), bgcolor=bg, padding=12, radius=14, ink=True,
-                                on_click=lambda e, qi=qi, oi=oi: self.answer_tm(qi, oi)))
-            if chosen is not None:
-                out.append(label(("صح. " if chosen == correct else "مو صح. ") + why, 13, color=SUB))
-        if len(self.tm_answers) == len(m["quiz"]):
-            right = sum(1 for k, c in self.tm_answers.items() if c == m["quiz"][k][2])
-            out.append(card(label(f"نتيجتك: {right} من {len(m['quiz'])}", 16, W700, DARK_GREEN),
+        return out
+
+    def confidence_view(self):
+        import program as P
+        from datetime import date
+        modes = (("daily", "يومي"), ("weekly", "أسبوعي"), ("monthly", "شهري"), ("yearly", "سنوي"),
+                 ("ways", "طرق سريعة"), ("book", "فصول"), ("sos", "طوارئ"))
+        bar = ft.Row(wrap=True, spacing=8, run_spacing=8, controls=[
+            ft.Chip(label=ft.Text(t), selected=(self.prog_mode == k), show_checkmark=False,
+                    selected_color=MINT, on_click=lambda e, k=k: self.set_prog_mode(k))
+            for k, t in modes])
+        out = [bar]
+
+        def items(rows):
+            return [card(label("• " + t, 14, color=SUB), padding=12, radius=14) for t in rows]
+
+        mode = self.prog_mode
+        now = self.store._now()
+        if mode == "daily":
+            done = self.store.prog_done_today()
+            total = len(P.DAILY_IDS)
+            out.append(label(f"تمارين اليوم: {len(done & set(P.DAILY_IDS))} من {total}", 15, W700, DARK_GREEN))
+            for title, rows in P.DAILY:
+                out.append(label(title, 16, W600))
+                for i, text in rows:
+                    on = i in done
+                    out.append(card(
+                        ft.Row([ft.Icon(ft.Icons.CHECK_BOX if on else ft.Icons.CHECK_BOX_OUTLINE_BLANK, color=DARK_GREEN),
+                                label(text, 14, color=SUB, expand=True)], spacing=10),
+                        padding=12, radius=14, ink=True, on_click=lambda e, i=i: self.toggle_prog(i)))
+            out.append(card(label(P.MINIMUM, 14, W600, DARK_GREEN), bgcolor=MINT, border=False, padding=12, radius=14))
+        elif mode == "weekly":
+            theme, text = P.WEEK_BY_WEEKDAY[now.weekday()]
+            out.append(card(ft.Column([label("محور اليوم: " + theme, 17, W700, DARK_GREEN), label(text, 14, color=SUB)], spacing=4),
                             bgcolor=MINT, border=False, padding=14, radius=16))
-            out.append(big_button("أعيدي الاختبار", lambda e: self.open_meeting(self.tm_meeting)))
+            out.append(label("أيام الأسبوع", 14, W600, MUTED))
+            for d, t, x in P.WEEK_THEMES:
+                out.append(card(ft.Column([label(f"{d}: {t}", 15, W600), label(x, 13, color=SUB)], spacing=2), padding=12, radius=14))
+            out.append(label("المراجعة الأسبوعية (آخر الأسبوع)", 16, W600))
+            out += items(P.WEEKLY_REVIEW)
+            out.append(label("تقدرين تكتبين ملاحظاتك في «مراجعة الأسبوع» بتبويب إنجازات.", 13, color=MUTED))
+        elif mode == "monthly":
+            out.append(label("محاور أسابيع الشهر", 16, W600))
+            for w, t, what, ch in P.MONTH_WEEKS:
+                out.append(card(ft.Column([label(f"{w}: {t}", 15, W700, DARK_GREEN), label(what, 13, color=SUB),
+                                           label("التحدي: " + ch, 13, W600)], spacing=3), padding=12, radius=14))
+            out.append(label("المراجعة الشهرية", 16, W600))
+            out += items(P.MONTHLY_REVIEW)
+        elif mode == "yearly":
+            out.append(label("محور كل شهر", 16, W600))
+            for n, t, what in P.YEAR_MONTHS:
+                cur = int(n) == now.month
+                out.append(card(ft.Row([label(f"{n}. {t}", 15, W700 if cur else W600, DARK_GREEN if cur else INK),
+                                        label(what, 13, color=SUB, expand=True)], spacing=10),
+                                bgcolor=MINT if cur else WHITE, border=not cur, padding=12, radius=14))
+            out.append(label("المراجعة السنوية", 16, W600))
+            for t, q in P.YEARLY_REVIEW:
+                out.append(card(ft.Column([label(t, 15, W700, DARK_GREEN), label(q, 14, color=SUB)], spacing=2), padding=12, radius=14))
+        elif mode == "ways":
+            out.append(label("15 طريقة سريعة لرفع الثقة", 16, W600))
+            out.append(label("اختاري طريقتين بس كل أسبوع.", 13, color=MUTED))
+            for i, (t, x) in enumerate(P.FIFTEEN, 1):
+                out.append(card(ft.Column([label(f"{i}. {t}", 15, W700, DARK_GREEN), label(x, 14, color=SUB)], spacing=2), padding=12, radius=14))
+        elif mode == "book":
+            out.append(label("تمرين لكل فصل", 16, W600))
+            for i, (t, rhythm, ex) in enumerate(P.CHAPTERS, 1):
+                out.append(card(ft.Column([label(f"{i}. {t}  ({rhythm})", 14, W700, DARK_GREEN), label(ex, 13, color=SUB)], spacing=2),
+                                padding=12, radius=14))
+        else:
+            out.append(label("بطاقة الطوارئ عند العجز", 16, W600))
+            for i, t in enumerate(P.SOS, 1):
+                out.append(card(label(f"{i}. {t}", 14, color=SUB), padding=12, radius=14))
+            out.append(label(P.SOS_NOTE, 13, W600, DARK_GREEN))
+        out.append(label(P.NOTE, 12, color=MUTED))
         return out
 
     def learn_view(self):
         chips = ft.Row(spacing=10, controls=[
             ft.Chip(label=ft.Text(t), selected=(self.learn_section == k), show_checkmark=False,
                     selected_color=MINT, on_click=lambda e, k=k: self.set_section(k))
-            for k, t in (("lh", "العجز المتعلم"), ("tm", "أخلاقيات التقنية"))])
+            for k, t in (("lh", "العجز المتعلم"), ("cf", "برنامج الثقة"), ("tm", "أخلاقيات التقنية"))])
         if self.learn_section == "tm":
             return [label("تعلّم", 26, W700), chips, *self.tm_view()]
+        if self.learn_section == "cf":
+            return [label("تعلّم", 26, W700), chips, *self.confidence_view()]
         out = [
             label("تعلّم", 26, W700),
             chips,
@@ -801,6 +978,29 @@ class App:
                       alignment=ft.MainAxisAlignment.START, controls=cols)
         return card(ft.Column([label(title, 16, W600), bars], spacing=12), padding=18)
 
+    def pin_view(self):
+        return [
+            ft.Row([label("قفل التطبيق", 26, W700, expand=True),
+                    ft.TextButton(content="رجوع", on_click=self.back_settings)]),
+            label("اختاري رمز من 4 إلى 6 أرقام. إذا نسيتيه، الحل الوحيد حذف التطبيق وتثبيته من جديد "
+                  "(وتضيع بياناتك)، فاكتبيه في مكان آمن.", 14, color=SUB),
+            self.pin_new,
+            self.pin_again,
+            label(self.pin_error, 13, color="#B3402A") if self.pin_error else ft.Container(height=0),
+            big_button("فعّلي القفل", self.save_pin),
+        ]
+
+    def about_view(self):
+        out = [ft.Row([label("الخصوصية والحقوق", 24, W700, expand=True),
+                       ft.TextButton(content="رجوع", on_click=self.back_settings)])]
+        for title, lines in legal.SECTIONS:
+            out.append(label(title, 16, W700, DARK_GREEN))
+            out.append(card(ft.Column([label("• " + t, 14, color=SUB) for t in lines], spacing=8),
+                            padding=14, radius=16))
+        out.append(label(legal.COPYRIGHT, 12, color=MUTED))
+        out.append(label(f"خطوة {legal.VERSION}", 12, color=MUTED))
+        return out
+
     def settings_view(self):
         s = self.store
         return [
@@ -833,6 +1033,24 @@ class App:
                         ),
                         ft.Divider(height=1, color=LINE),
                         self._switch_row("وضع اليوم الثقيل", "خطوات أخف وبدون ضغط", s.heavy_day, self.toggle_heavy),
+                    ],
+                    spacing=12,
+                ),
+                padding=16,
+            ),
+            card(
+                ft.Column(
+                    [
+                        label("الأمان والخصوصية", 16, W700),
+                        ft.Row([label("قفل التطبيق برمز", 15, W600, expand=True),
+                                ft.OutlinedButton(content="إلغاء القفل" if s.has_pin else "تفعيل",
+                                                  on_click=self.remove_pin if s.has_pin else self.open_pin)]),
+                        ft.Divider(height=1, color=LINE),
+                        ft.Row([label("الخصوصية والحقوق", 15, W600, expand=True),
+                                ft.OutlinedButton(content="اقري", on_click=self.open_about)]),
+                        ft.Divider(height=1, color=LINE),
+                        ft.Row([label("حذف كل بياناتي", 15, W600, expand=True),
+                                ft.OutlinedButton(content="احذف", on_click=self.ask_erase)]),
                     ],
                     spacing=12,
                 ),
