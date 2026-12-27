@@ -27,6 +27,18 @@ SOFT = "#DCEDE8"
 SUB = "#3F514C"
 FIELD_BORDER = "#CFC8BB"
 BAR = "#5E9F8E"
+DEEP = "#1F4F44"       # أخضر غامق ثابت (نص فوق الأبيض)
+SURFACE = "#FFFFFF"    # خلفية البطاقات والحقول (تتغير بالوضع الليلي)
+
+_LIGHT = dict(BG="#F6F3EE", INK="#1F2A28", MUTED="#5B6663", DARK_GREEN="#1F4F44", MINT="#E3F0EB",
+              LINE="#E6E0D6", DOT_OFF="#ECE7DE", SURFACE="#FFFFFF", SUB="#3F514C")
+_DARK = dict(BG="#121A18", INK="#ECF2EF", MUTED="#A3B5AF", DARK_GREEN="#9FD8C8", MINT="#1E3832",
+             LINE="#2C3E39", DOT_OFF="#2A3A36", SURFACE="#1B2825", SUB="#C5D5CF")
+
+
+def apply_theme(dark: bool) -> None:
+    """يبدّل ألوان الواجهة (الدوال تقرأ هالمتغيرات وقت الرسم)."""
+    globals().update(_DARK if dark else _LIGHT)
 
 REMINDER_ID = 1
 REMINDER_TITLE = "خطوة اليوم"
@@ -68,10 +80,10 @@ def label(value, size=16, weight=None, color=INK, **kw):
     return ft.Text(value, size=size, weight=weight, color=color, **kw)
 
 
-def card(content, bgcolor=WHITE, border=True, padding=20, radius=20, **kw):
+def card(content, bgcolor=None, border=True, padding=20, radius=20, **kw):
     return ft.Container(
         content=content,
-        bgcolor=bgcolor,
+        bgcolor=bgcolor or SURFACE,
         border=ft.Border.all(1, LINE) if border else None,
         border_radius=radius,
         padding=padding,
@@ -90,7 +102,7 @@ def big_button(text, on_click, bg=GREEN, fg=WHITE, disabled=False):
                 height=52,
                 style=ft.ButtonStyle(
                     bgcolor={ft.ControlState.DISABLED: SOFT, ft.ControlState.DEFAULT: bg},
-                    color={ft.ControlState.DISABLED: DARK_GREEN, ft.ControlState.DEFAULT: fg},
+                    color={ft.ControlState.DISABLED: DEEP, ft.ControlState.DEFAULT: fg},
                     shape=ft.RoundedRectangleBorder(radius=16),
                     text_style=ft.TextStyle(size=17, weight=W700),
                 ),
@@ -103,6 +115,7 @@ class App:
     """كل الحالة في Store، والواجهة بس ترسم وتنادي الإجراءات."""
 
     def __init__(self, page: ft.Page, store: Store, notifications):
+        apply_theme(store.data.get("dark", False))
         self.page = page
         self.store = store
         self.notifications = notifications
@@ -126,21 +139,35 @@ class App:
         self.pin_again = self._pin_field("أعيدي كتابة الرمز")
 
         # الحقول كائنات ثابتة عشان النص المكتوب ما يضيع لما نعيد الرسم.
-        self.name_field = ft.TextField(hint_text="اكتب اسمك", filled=True, bgcolor=WHITE, border_radius=14)
+        self.name_field = ft.TextField(hint_text="اكتب اسمك", filled=True, bgcolor=SURFACE, border_radius=14)
         self.thought_field = ft.TextField(
-            hint_text="مثال: ما أقدر أخلص شي", filled=True, bgcolor=WHITE, border_radius=14,
+            hint_text="مثال: ما أقدر أخلص شي", filled=True, bgcolor=SURFACE, border_radius=14,
             text_style=ft.TextStyle(size=17, weight=W600),
         )
         self.evidence_field = self._multiline("شنو الشي اللي يخليك تصدق الفكرة؟")
         self.alt_field = self._multiline("جملة أرحم وأقرب للحقيقة")
         self.step_field = self._multiline("شي تسويه في 5 دقايق")
         self.review_field = self._multiline("شنو لاحظتي أو تعلمتي هذا الأسبوع؟")
+        self.win_field = self._multiline("شي نجحتي فيه قبل (مثلاً: خلصت مشروع رغم الضغط)")
+        self.month_field = self._multiline("شنو أهم شي تعلمتيه هالشهر؟")
+        self.year_field = self._multiline("شنو أهم شي تعلمتيه هالسنة؟")
+        self.values_field = self._multiline("اكتبي 3 قيم تهمك، كل وحدة بسطر")
+        self.search_thoughts_field = ft.TextField(
+            hint_text="ابحثي في أفكارك", filled=True, bgcolor=SURFACE, border_radius=14,
+            prefix_icon=ft.Icons.SEARCH, on_submit=lambda e: self.render(), on_blur=lambda e: self.render())
+        self.search_ach_field = ft.TextField(
+            hint_text="ابحثي في إنجازاتك", filled=True, bgcolor=SURFACE, border_radius=14,
+            prefix_icon=ft.Icons.SEARCH, on_submit=lambda e: self.render(), on_blur=lambda e: self.render())
+        self.backup_field = ft.TextField(
+            hint_text="الصقي هنا النسخة الاحتياطية", multiline=True, min_lines=3, max_lines=6,
+            filled=True, bgcolor=SURFACE, border_radius=14)
+        self.export_text = ""
 
         self.body = ft.Column(spacing=14, scroll=ft.ScrollMode.AUTO, expand=True)
         self.nav = ft.NavigationBar(
             selected_index=0,
             on_change=lambda e: self.goto_tab(int(e.control.selected_index)),
-            bgcolor=WHITE,
+            bgcolor=SURFACE,
             indicator_color=MINT,
             destinations=[
                 ft.NavigationBarDestination(icon=ft.Icons.HOME_OUTLINED, selected_icon=ft.Icons.HOME, label=TABS[0]),
@@ -151,18 +178,37 @@ class App:
             ],
         )
 
+    def set_dark(self, e):
+        self.store.set_dark(bool(e.control.value))
+        self.restyle()
+        self.render()
+
+    def restyle(self):
+        dark = bool(self.store.data["dark"])
+        apply_theme(dark)
+        p = self.page
+        p.bgcolor = BG
+        p.theme_mode = ft.ThemeMode.DARK if dark else ft.ThemeMode.LIGHT
+        self.nav.bgcolor = SURFACE
+        self.nav.indicator_color = MINT
+        for f in (self.name_field, self.thought_field, self.evidence_field, self.alt_field, self.step_field,
+                  self.review_field, self.win_field, self.month_field, self.year_field, self.values_field,
+                  self.search_thoughts_field, self.search_ach_field, self.backup_field,
+                  self.pin_field, self.pin_new, self.pin_again):
+            f.bgcolor = SURFACE
+
     @staticmethod
     def _pin_field(hint):
         return ft.TextField(
             hint_text=hint, password=True, can_reveal_password=True, keyboard_type=ft.KeyboardType.NUMBER,
-            max_length=6, filled=True, bgcolor=WHITE, border_radius=14, text_align=ft.TextAlign.CENTER,
+            max_length=6, filled=True, bgcolor=SURFACE, border_radius=14, text_align=ft.TextAlign.CENTER,
         )
 
     @staticmethod
     def _multiline(hint):
         return ft.TextField(
             hint_text=hint, multiline=True, min_lines=2, max_lines=3,
-            filled=True, bgcolor=WHITE, border_radius=14,
+            filled=True, bgcolor=SURFACE, border_radius=14,
         )
 
     # ---------- الإقلاع والرسم ----------
@@ -173,7 +219,7 @@ class App:
         p.bgcolor = BG
         p.padding = 0
         p.theme = ft.Theme(color_scheme_seed=GREEN)
-        p.theme_mode = ft.ThemeMode.LIGHT
+        p.theme_mode = ft.ThemeMode.DARK if self.store.data["dark"] else ft.ThemeMode.LIGHT
         p.add(
             ft.SafeArea(
                 expand=True,
@@ -246,6 +292,9 @@ class App:
         elif self.screen == "about":
             self.page.navigation_bar = None
             controls = self.about_view()
+        elif self.screen == "backup":
+            self.page.navigation_bar = None
+            controls = self.backup_view()
         else:
             self.nav.selected_index = self.tab
             self.page.navigation_bar = self.nav
@@ -407,8 +456,12 @@ class App:
         self.suggestion = None
         self.screen, self.tab = "tabs", 0
         for f in (self.name_field, self.thought_field, self.evidence_field, self.alt_field,
-                  self.step_field, self.review_field, self.pin_field, self.pin_new, self.pin_again):
+                  self.step_field, self.review_field, self.pin_field, self.pin_new, self.pin_again,
+                  self.win_field, self.month_field, self.year_field, self.values_field,
+                  self.search_thoughts_field, self.search_ach_field, self.backup_field):
             f.value = ""
+        self.export_text = ""
+        self.restyle()
         self.render()
         await self.apply_reminder()
 
@@ -529,6 +582,72 @@ class App:
         self.tm_meeting = i
         self.render()
 
+    # ---------- نجاحاتي / مراجعات / قيم ----------
+    def add_win(self, e=None):
+        if self.store.add_win(self.win_field.value or ""):
+            self.win_field.value = ""
+            self.toast("انضاف لنجاحاتك.")
+        else:
+            self.toast("اكتبي شي جديد أول.")
+        self.render()
+
+    def delete_win(self, i: int):
+        self.store.delete_win(i)
+        self.render()
+
+    def save_period(self, kind: str):
+        field = self.month_field if kind == "m" else self.year_field
+        self.store.save_period_note(kind, field.value or "")
+        self.toast("انحفظت المراجعة.")
+        self.render()
+
+    def save_values(self, e=None):
+        if self.store.set_values(self.values_field.value or ""):
+            self.toast("انحفظت قيمك. بنذكّرك تراجعينها بعد شهر.")
+        else:
+            self.toast("اكتبي قيمة وحدة على الأقل.")
+        self.render()
+
+    # ---------- النسخة الاحتياطية ----------
+    def open_backup(self, e=None):
+        self.export_text = self.store.export_json()
+        self.backup_field.value = ""
+        self.screen = "backup"
+        self.render()
+
+    async def copy_backup(self, e=None):
+        try:
+            await ft.Clipboard().set(self.export_text)
+            self.toast("اننسخت. الصقيها في ملاحظاتك أو أرسليها لنفسك.")
+        except Exception as ex:  # noqa: BLE001
+            print(f"clipboard error: {ex}")
+            self.toast("ما قدرت أنسخ تلقائي. اضغطي على النص بالأسفل وانسخيه يدوي.")
+
+    def ask_restore(self, e=None):
+        async def confirm(ev):
+            self.page.pop_dialog()
+            ok, msg = self.store.import_json(self.backup_field.value or "")
+            if ok:
+                self.backup_field.value = ""
+                self.export_text = self.store.export_json()
+                self.restyle()
+                await self.apply_reminder()
+            self.toast(msg)
+            self.render()
+
+        def cancel(ev):
+            self.page.pop_dialog()
+
+        if not (self.backup_field.value or "").strip():
+            self.toast("الصقي النسخة الاحتياطية أول.")
+            return
+        self.page.show_dialog(ft.AlertDialog(
+            title=ft.Text("استرجاع النسخة؟"),
+            content=ft.Text("بتحل مكان البيانات الحالية. الرمز السري ما يتغير."),
+            actions=[ft.TextButton(content="إلغاء", on_click=cancel),
+                     ft.TextButton(content="استرجعي", on_click=confirm)],
+        ))
+
     def toggle_heavy(self, e):
         self.store.set_heavy_day(bool(e.control.value))
         self.render()
@@ -582,7 +701,7 @@ class App:
                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
             label(task.title, 26, W700, WHITE),
             label(task.hint, 15, color=SOFT),
-            big_button("سويتها، عاش عليك" if done else "سويتها", self.complete, bg=WHITE, fg=DARK_GREEN, disabled=done),
+            big_button("سويتها، عاش عليك" if done else "سويتها", self.complete, bg=WHITE, fg=DEEP, disabled=done),
         ]
         if not done:
             task_items.append(
@@ -611,13 +730,14 @@ class App:
             header,
             card(ft.Column(task_items, spacing=14), bgcolor=GREEN, border=False, padding=24, radius=24),
             self.plan_card(),
+            self.confidence_card(),
             card(
                 ft.Column(
                     [
                         ft.Row([label("هذا الأسبوع", 16, W600), label("ما بدأنا بعد" if s.week_count == 0 else days_text(s.week_count), 14, color=MUTED)],
                                alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
                         dots,
-                        label("كل خطوة تحسب، حتى الصغيرة.", 14, color=MUTED),
+                        label(self._streak_text(), 14, color=MUTED),
                     ],
                     spacing=14,
                 )
@@ -633,6 +753,35 @@ class App:
                 bgcolor=MINT, border=False, padding=16, ink=True, on_click=lambda e: self.goto_tab(1),
             ),
         ]
+
+    def _streak_text(self) -> str:
+        n = self.store.streak()
+        if n >= 2:
+            return f"{days_text(n)} ورا بعض فيها خطوة. وإذا فاتك يوم ما يضر، ارجعي بكرة."
+        return "كل خطوة تحسب، حتى الصغيرة."
+
+    def confidence_card(self):
+        import program
+        now = self.store._now()
+        theme, text = program.WEEK_BY_WEEKDAY[now.weekday()]
+        way, how = program.FIFTEEN[now.timetuple().tm_yday % len(program.FIFTEEN)]
+        done_n = len(self.store.prog_done_today() & set(program.DAILY_IDS))
+        rows = [
+            ft.Row([label("برنامج الثقة", 16, W700, expand=True),
+                    label(f"{done_n} من {len(program.DAILY_IDS)}", 14, color=MUTED)]),
+            label(f"محور اليوم: {theme}", 14, W600, DARK_GREEN),
+            label(text, 13, color=SUB),
+            label(f"طريقة اليوم: {way}", 14, W600, DARK_GREEN),
+            label(how, 13, color=SUB),
+        ]
+        if self.store.values_due():
+            rows.append(label("صار لقيمك شهر. حان وقت مراجعتها (برنامج الثقة > شهري).", 13, W600, DARK_GREEN))
+        rows.append(ft.TextButton(content="افتحي برنامج الثقة", on_click=self.open_confidence))
+        return card(ft.Column(rows, spacing=6), bgcolor=MINT, border=False, padding=18, radius=20)
+
+    def open_confidence(self, e=None):
+        self.learn_section, self.prog_mode, self.tab, self.screen = "cf", "daily", 4, "tabs"
+        self.render()
 
     def plan_card(self):
         done_n, total = self.store.plan_progress()
@@ -693,9 +842,13 @@ class App:
             self._question(3, "شنو أصغر خطوة؟", self.step_field),
             big_button("احفظ", self.save_thought),
         ]
-        history = self.store.data["thoughts"][:5]
+        query = (self.search_thoughts_field.value or "").strip()
+        history = self.store.search_thoughts(query) if query else self.store.data["thoughts"][:5]
+        items.append(self.search_thoughts_field)
+        if query and not history:
+            items.append(label("ما لقيت شي بهالكلمة.", 14, color=MUTED))
         if history:
-            items.append(label("أفكار سابقة", 14, W600, MUTED))
+            items.append(label("نتائج البحث" if query else "أفكار سابقة", 14, W600, MUTED))
             for t in history:
                 lines = [label(t["thought"], 16, W600)]
                 if t["alternative"]:
@@ -736,7 +889,13 @@ class App:
         if not items:
             out.append(label("لسا ما فيه شي هنا. أول خطوة تسويها بتظهر هنا.", 14, color=MUTED,
                              text_align=ft.TextAlign.CENTER))
-        for a in items:
+        if items:
+            out.append(self.search_ach_field)
+        query = (self.search_ach_field.value or "").strip()
+        shown = self.store.search_achievements(query) if query else items
+        if query and not shown:
+            out.append(label("ما لقيت شي بهالكلمة.", 14, color=MUTED))
+        for a in shown:
             out.append(
                 card(
                     ft.Row(
@@ -805,11 +964,35 @@ class App:
                      bgcolor=MINT, border=False, padding=12, radius=14) for en, ar in m["terms"]]
         return out
 
+    def period_form(self, kind: str, field, button: str):
+        saved = self.store.period_note(kind)
+        if saved and not field.value:
+            field.value = saved
+        out = [field, big_button("حدّثي" if saved else button, lambda e, k=kind: self.save_period(k))]
+        past = self.store.past_period_notes(kind)
+        if past:
+            out.append(label("مراجعات سابقة", 14, W600, MUTED))
+            for key, note in past:
+                out.append(card(ft.Column([label(key, 13, W700, DARK_GREEN), label(note, 14, color=SUB)], spacing=2),
+                                padding=12, radius=14))
+        return out
+
+    def values_card(self):
+        s = self.store
+        if s.values_items and not self.values_field.value:
+            self.values_field.value = "\n".join(s.values_items)
+        head = [label("قيمي", 16, W700, DARK_GREEN),
+                label("شنو يهمك فعلاً؟ اكتبي 3 قيم، وراجعيها كل شهر.", 13, color=SUB)]
+        if s.values_due():
+            head.append(label("صار لها شهر أو أكثر. هل لسا تمثلك؟ عدّليها أو أكدي عليها بالحفظ.", 13, W600, DARK_GREEN))
+        return [card(ft.Column([*head, self.values_field, big_button("احفظي قيمي", self.save_values)], spacing=8),
+                     bgcolor=MINT, border=False, padding=16, radius=16)]
+
     def confidence_view(self):
         import program as P
         from datetime import date
         modes = (("daily", "يومي"), ("weekly", "أسبوعي"), ("monthly", "شهري"), ("yearly", "سنوي"),
-                 ("ways", "طرق سريعة"), ("book", "فصول"), ("sos", "طوارئ"))
+                 ("wins", "نجاحاتي"), ("ways", "طرق سريعة"), ("book", "فصول"), ("sos", "طوارئ"))
         bar = ft.Row(wrap=True, spacing=8, run_spacing=8, controls=[
             ft.Chip(label=ft.Text(t), selected=(self.prog_mode == k), show_checkmark=False,
                     selected_color=MINT, on_click=lambda e, k=k: self.set_prog_mode(k))
@@ -851,16 +1034,31 @@ class App:
                                            label("التحدي: " + ch, 13, W600)], spacing=3), padding=12, radius=14))
             out.append(label("المراجعة الشهرية", 16, W600))
             out += items(P.MONTHLY_REVIEW)
+            out += self.period_form("m", self.month_field, "احفظي مراجعة هالشهر")
+            out += self.values_card()
         elif mode == "yearly":
             out.append(label("محور كل شهر", 16, W600))
             for n, t, what in P.YEAR_MONTHS:
                 cur = int(n) == now.month
                 out.append(card(ft.Row([label(f"{n}. {t}", 15, W700 if cur else W600, DARK_GREEN if cur else INK),
                                         label(what, 13, color=SUB, expand=True)], spacing=10),
-                                bgcolor=MINT if cur else WHITE, border=not cur, padding=12, radius=14))
+                                bgcolor=MINT if cur else SURFACE, border=not cur, padding=12, radius=14))
             out.append(label("المراجعة السنوية", 16, W600))
             for t, q in P.YEARLY_REVIEW:
                 out.append(card(ft.Column([label(t, 15, W700, DARK_GREEN), label(q, 14, color=SUB)], spacing=2), padding=12, radius=14))
+            out += self.period_form("y", self.year_field, "احفظي مراجعة هالسنة")
+        elif mode == "wins":
+            out.append(label("شنو نجح قبل؟", 16, W600))
+            out.append(label("اكتبي نجاحاتك السابقة، وترجعين لها وقت العجز.", 13, color=MUTED))
+            out.append(self.win_field)
+            out.append(big_button("أضيفي", self.add_win))
+            if not self.store.data["wins"]:
+                out.append(label("لسا ما كتبتي شي. ابدأي بنجاح واحد، حتى الصغير.", 13, color=MUTED))
+            for i, w in enumerate(self.store.data["wins"]):
+                out.append(card(ft.Row([label(w["text"], 14, color=SUB, expand=True),
+                                        ft.IconButton(icon=ft.Icons.DELETE_OUTLINE, icon_size=20,
+                                                      on_click=lambda e, i=i: self.delete_win(i))]),
+                                padding=ft.Padding.symmetric(horizontal=12, vertical=4), radius=14))
         elif mode == "ways":
             out.append(label("15 طريقة سريعة لرفع الثقة", 16, W600))
             out.append(label("اختاري طريقتين بس كل أسبوع.", 13, color=MUTED))
@@ -872,6 +1070,11 @@ class App:
                 out.append(card(ft.Column([label(f"{i}. {t}  ({rhythm})", 14, W700, DARK_GREEN), label(ex, 13, color=SUB)], spacing=2),
                                 padding=12, radius=14))
         else:
+            wins = self.store.data["wins"][:5]
+            if wins:
+                out.append(card(ft.Column([label("شنو نجح معك قبل", 15, W700, DARK_GREEN),
+                                           *[label("• " + w["text"], 14, color=SUB) for w in wins]], spacing=4),
+                                bgcolor=MINT, border=False, padding=14, radius=14))
             out.append(label("بطاقة الطوارئ عند العجز", 16, W600))
             for i, t in enumerate(P.SOS, 1):
                 out.append(card(label(f"{i}. {t}", 14, color=SUB), padding=12, radius=14))
@@ -880,7 +1083,7 @@ class App:
         return out
 
     def learn_view(self):
-        chips = ft.Row(spacing=10, controls=[
+        chips = ft.Row(wrap=True, spacing=10, run_spacing=10, controls=[
             ft.Chip(label=ft.Text(t), selected=(self.learn_section == k), show_checkmark=False,
                     selected_color=MINT, on_click=lambda e, k=k: self.set_section(k))
             for k, t in (("lh", "العجز المتعلم"), ("cf", "برنامج الثقة"), ("tm", "أخلاقيات التقنية"))])
@@ -1033,6 +1236,8 @@ class App:
                         ),
                         ft.Divider(height=1, color=LINE),
                         self._switch_row("وضع اليوم الثقيل", "خطوات أخف وبدون ضغط", s.heavy_day, self.toggle_heavy),
+                        ft.Divider(height=1, color=LINE),
+                        self._switch_row("الوضع الليلي", "ألوان أهدأ بالليل", s.data["dark"], self.set_dark),
                     ],
                     spacing=12,
                 ),
@@ -1045,6 +1250,9 @@ class App:
                         ft.Row([label("قفل التطبيق برمز", 15, W600, expand=True),
                                 ft.OutlinedButton(content="إلغاء القفل" if s.has_pin else "تفعيل",
                                                   on_click=self.remove_pin if s.has_pin else self.open_pin)]),
+                        ft.Divider(height=1, color=LINE),
+                        ft.Row([label("نسخة احتياطية", 15, W600, expand=True),
+                                ft.OutlinedButton(content="افتحي", on_click=self.open_backup)]),
                         ft.Divider(height=1, color=LINE),
                         ft.Row([label("الخصوصية والحقوق", 15, W600, expand=True),
                                 ft.OutlinedButton(content="اقري", on_click=self.open_about)]),
@@ -1067,6 +1275,26 @@ class App:
                 ),
                 bgcolor=MINT, border=False, padding=18,
             ),
+        ]
+
+    def backup_view(self):
+        return [
+            ft.Row([label("نسخة احتياطية", 26, W700, expand=True),
+                    ft.TextButton(content="رجوع", on_click=self.back_settings)]),
+            card(ft.Column([
+                label("احفظي بياناتك", 16, W700, DARK_GREEN),
+                label("التطبيق على آيفون ينتهي كل 7 أيام. انسخي بياناتك واحفظيها في ملاحظاتك أو أرسليها لنفسك، "
+                      "وبعد إعادة التثبيت ارجعي لهالصفحة والصقيها تحت.", 14, color=SUB),
+                big_button("انسخي بياناتي", self.copy_backup),
+                ft.TextField(value=self.export_text, read_only=True, multiline=True, min_lines=2, max_lines=4,
+                             filled=True, bgcolor=SURFACE, border_radius=14, text_size=12),
+                label("النسخة ما فيها الرمز السري. وهي نص عادي، فاحفظيها في مكان آمن.", 12, color=MUTED),
+            ], spacing=10), padding=18),
+            card(ft.Column([
+                label("استرجعي بياناتك", 16, W700, DARK_GREEN),
+                self.backup_field,
+                big_button("استرجعي", self.ask_restore, bg=MINT, fg=DEEP),
+            ], spacing=10), padding=18),
         ]
 
     @staticmethod

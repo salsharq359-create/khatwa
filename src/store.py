@@ -36,6 +36,10 @@ _DEFAULTS: dict = {
     "reviews": [],
     "plan_done": {},
     "prog_done": {},
+    "wins": [],
+    "period_notes": {},
+    "values": {},
+    "dark": False,
     "mood_reminder_on": False,
     "mood_reminder_hour": 21,
     "mood_reminder_minute": 0,
@@ -52,6 +56,8 @@ _DEFAULTS: dict = {
 MAX_NAME = 40
 MAX_TEXT = 1000
 MAX_STEP = 200
+MAX_WINS = 60
+MAX_BACKUP_BYTES = 2_000_000
 PIN_MIN, PIN_MAX = 4, 6
 PIN_TRIES = 5
 PIN_LOCK_SECONDS = 60
@@ -355,6 +361,166 @@ class Store:
         del self.data["reviews"][26:]  # نحتفظ بآخر نص سنة
         self.save()
         return True
+
+    # ---------- نجاحاتي (شنو نجح قبل) ----------
+    def add_win(self, text: str) -> bool:
+        text = clip(text, MAX_STEP)
+        if not text or any(w["text"] == text for w in self.data["wins"]):
+            return False
+        self.data["wins"].insert(0, {"text": text, "at": self._now().isoformat(timespec="seconds")})
+        del self.data["wins"][MAX_WINS:]
+        self.save()
+        return True
+
+    def delete_win(self, index: int) -> bool:
+        if 0 <= index < len(self.data["wins"]):
+            del self.data["wins"][index]
+            self.save()
+            return True
+        return False
+
+    # ---------- مراجعات شهرية وسنوية ----------
+    def _period_key(self, kind: str) -> str:
+        today = self._now().date()
+        return today.strftime("%Y-%m") if kind == "m" else str(today.year)
+
+    def period_note(self, kind: str) -> str:
+        return self.data["period_notes"].get(f"{kind}:{self._period_key(kind)}", {}).get("note", "")
+
+    def save_period_note(self, kind: str, note: str) -> bool:
+        if kind not in ("m", "y"):
+            return False
+        note = clip(note, MAX_TEXT)
+        notes = self.data["period_notes"]
+        notes[f"{kind}:{self._period_key(kind)}"] = {"note": note, "at": self._now().isoformat(timespec="seconds")}
+        for k in sorted(k for k in notes if k.startswith(kind + ":"))[:-24]:
+            del notes[k]
+        self.save()
+        return True
+
+    def past_period_notes(self, kind: str, n: int = 3) -> list:
+        """[(مفتاح الفترة، الملاحظة)] للفترات السابقة (الأحدث أول)، بدون الفترة الحالية."""
+        cur = f"{kind}:{self._period_key(kind)}"
+        keys = sorted((k for k in self.data["period_notes"] if k.startswith(kind + ":") and k != cur), reverse=True)
+        return [(k[2:], self.data["period_notes"][k].get("note", "")) for k in keys[:n]
+                if self.data["period_notes"][k].get("note")]
+
+    # ---------- قيمي ----------
+    def set_values(self, text: str) -> bool:
+        items = [clip(line, 80) for line in str(text or "").splitlines()]
+        items = [i for i in items if i][:3]
+        if not items:
+            return False
+        self.data["values"] = {"items": items, "at": self._now().date().isoformat()}
+        self.save()
+        return True
+
+    @property
+    def values_items(self) -> list:
+        items = self.data["values"].get("items", [])
+        return [i for i in items if isinstance(i, str)][:3]
+
+    def values_age_days(self):
+        at = self.data["values"].get("at")
+        try:
+            return (self._now().date() - date.fromisoformat(at)).days
+        except (TypeError, ValueError):
+            return None
+
+    def values_due(self) -> bool:
+        age = self.values_age_days()
+        return bool(self.values_items) and age is not None and age >= 30
+
+    # ---------- سلسلة الأيام (بدون ضغط) ----------
+    def streak(self) -> int:
+        """أيام متتالية فيها خطوة. اليوم الحالي ما يكسر السلسلة لو لسا ما سويتي فيه شي."""
+        days = {a["at"][:10] for a in self.achievements}
+        d = self._now().date()
+        if d.isoformat() not in days:
+            d -= timedelta(days=1)
+        n = 0
+        while d.isoformat() in days:
+            n += 1
+            d -= timedelta(days=1)
+        return n
+
+    # ---------- البحث ----------
+    @staticmethod
+    def _norm(text: str) -> str:
+        return str(text or "").translate(_DIGITS).lower()
+
+    def search_thoughts(self, query: str, limit: int = 20) -> list:
+        q = self._norm(clip(query, 60))
+        if not q:
+            return []
+        hits = [t for t in self.data["thoughts"]
+                if q in self._norm(" ".join((t["thought"], t["evidence"], t["alternative"], t["step"])))]
+        return hits[:limit]
+
+    def search_achievements(self, query: str, limit: int = 30) -> list:
+        q = self._norm(clip(query, 60))
+        if not q:
+            return []
+        return [a for a in self.achievements if q in self._norm(a["title"])][:limit]
+
+    # ---------- المظهر ----------
+    def set_dark(self, value: bool) -> None:
+        self.data["dark"] = bool(value)
+        self.save()
+
+    # ---------- نسخة احتياطية ----------
+    _BACKUP_SKIP = {"pin_hash", "pin_salt", "pin_fails", "pin_locked_until", "day", "skip", "light_today"}
+    _ITEM_KEYS = {
+        "achievements": {"title": str, "minutes": int, "at": str},
+        "thoughts": {"thought": str, "evidence": str, "alternative": str, "step": str, "at": str},
+        "moods": {"mood": int, "energy": int, "at": str},
+        "reviews": {"week": str, "summary": dict, "note": str, "at": str},
+        "wins": {"text": str, "at": str},
+    }
+
+    def export_json(self) -> str:
+        """نص JSON لبياناتك (بدون الرمز السري) تقدرين تحفظينه وترجعينه بعد إعادة التثبيت."""
+        data = {k: v for k, v in self.data.items() if k not in self._BACKUP_SKIP}
+        return json.dumps({"app": "khatwa", "version": 1, "data": data}, ensure_ascii=False)
+
+    def import_json(self, text: str) -> tuple[bool, str]:
+        """يسترجع نسخة احتياطية (يستبدل البيانات الحالية). يرجع (نجح؟، رسالة)."""
+        text = str(text or "").strip()
+        if not text:
+            return False, "الصقي النسخة الاحتياطية أول."
+        if len(text.encode("utf-8")) > MAX_BACKUP_BYTES:
+            return False, "النص كبير زيادة."
+        try:
+            obj = json.loads(text)
+        except ValueError:
+            return False, "النص مو نسخة صحيحة. تأكدي إنك نسختيه كامل."
+        if not isinstance(obj, dict) or obj.get("app") != "khatwa" or not isinstance(obj.get("data"), dict):
+            return False, "هذي مو نسخة احتياطية من خطوة."
+        incoming = obj["data"]
+        new = {k: copy.deepcopy(v) for k, v in _DEFAULTS.items()}
+        for key, default in _DEFAULTS.items():
+            if key in self._BACKUP_SKIP or key not in incoming:
+                continue
+            value = incoming[key]
+            if type(value) is not type(default):
+                continue
+            if key in self._ITEM_KEYS:
+                shape = self._ITEM_KEYS[key]
+                value = [it for it in value if isinstance(it, dict)
+                         and all(type(it.get(f)) is t for f, t in shape.items())]
+                if key == "moods":
+                    value = [it for it in value if 1 <= it["mood"] <= 5 and 1 <= it["energy"] <= 5]
+            new[key] = value
+        # نحافظ على الرمز السري والحالة اليومية الحالية
+        for key in self._BACKUP_SKIP:
+            new[key] = self.data[key]
+        new["name"] = clip(new["name"], MAX_NAME)
+        if new["focus"] not in TASKS_BY_FOCUS:
+            new["focus"] = FOCUSES[0]
+        self.data = new
+        self.save()
+        self._roll_day()
+        return True, f"رجعت بياناتك: {len(new['achievements'])} إنجاز، {len(new['thoughts'])} فكرة."
 
     # ---------- برنامج اليوم ----------
     def plan_today(self) -> list:
