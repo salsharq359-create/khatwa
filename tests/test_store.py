@@ -201,3 +201,147 @@ def test_plan_rotates_and_prunes(tmp_path):
     assert len(plan_for(clock[0].date(), heavy=True)) == 2
     s2 = Store(tmp_path / "p.json", now=lambda: clock[0])
     assert s2.data["plan_done"] == s.data["plan_done"]      # تنحفظ
+
+
+def test_plan_auto_completes_verifiable_items(tmp_path):
+    from datetime import datetime
+    from store import Store
+    s = Store(tmp_path / "a.json", now=lambda: datetime(2026, 12, 11, 9, 0))
+    assert s.plan_progress()[0] == 0
+    s.add_mood(3, 3)
+    assert dict((i, d) for i, _, _, _, d in s.plan_today())["mood_log"] is True
+    assert s.plan_progress()[0] == 1
+
+
+def make_store(tmp_path, clock):
+    from store import Store
+    return Store(tmp_path / "sec.json", now=lambda: clock[0])
+
+
+def test_pin_set_check_and_lockout(tmp_path):
+    from datetime import datetime, timedelta
+    clock = [datetime(2026, 12, 12, 10, 0)]
+    s = make_store(tmp_path, clock)
+    assert not s.has_pin and s.set_pin("12") is False and s.set_pin("abcd") is False
+    assert s.set_pin("٤٥٦٧")                                  # أرقام عربية تتحول
+    assert s.has_pin and "4567" not in (tmp_path / "sec.json").read_text()   # ما ينخزن كما هو
+    assert s.check_pin("4567") and not s.check_pin("0000")
+    for _ in range(5):
+        assert not s.check_pin("1111")
+    assert s.pin_lock_remaining() > 0
+    assert not s.check_pin("4567")                            # مقفول حتى لو الرمز صح
+    clock[0] += timedelta(seconds=61)
+    assert s.pin_lock_remaining() == 0 and s.check_pin("4567")
+    assert make_store(tmp_path, clock).check_pin("4567")      # يبقى بعد إعادة التشغيل
+    s.clear_pin()
+    assert not s.has_pin
+
+
+def test_erase_all_resets_everything(tmp_path):
+    from datetime import datetime
+    s = make_store(tmp_path, [datetime(2026, 12, 12, 10, 0)])
+    s.finish_onboarding("نورة", "الدراسة")
+    s.complete_today()
+    s.add_thought("فكرة", "", "", "خطوة")
+    s.set_pin("1234")
+    s.erase_all()
+    assert not s.onboarded and s.name == "" and not s.thoughts and not s.achievements and not s.has_pin
+
+
+def test_corrupt_file_is_quarantined_not_crashing(tmp_path):
+    from datetime import datetime
+    (tmp_path / "sec.json").write_text("{not json", encoding="utf-8")
+    s = make_store(tmp_path, [datetime(2026, 12, 12, 10, 0)])
+    assert not s.onboarded
+    assert (tmp_path / "sec.corrupt").exists()                # الملف التالف انحفظ جنب
+
+
+def test_inputs_are_clipped_and_cleaned(tmp_path):
+    from datetime import datetime
+    s = make_store(tmp_path, [datetime(2026, 12, 12, 10, 0)])
+    s.finish_onboarding("ا" * 500, "الدراسة")
+    assert len(s.name) == 40
+    s.add_thought("x" * 5000 + "\u202e\x00", "e" * 5000, "", "")
+    t = s.thoughts[0]
+    assert len(t["thought"]) == 1000 and len(t["evidence"]) == 1000 and "\x00" not in t["thought"]
+    s.save_review("n" * 5000)
+    assert len(s.review_this_week()["note"]) == 1000
+
+
+def test_data_file_permissions_private(tmp_path):
+    import os, stat
+    from datetime import datetime
+    s = make_store(tmp_path, [datetime(2026, 12, 12, 10, 0)])
+    s.save()
+    if os.name == "posix":
+        assert stat.S_IMODE(os.stat(tmp_path / "sec.json").st_mode) == 0o600
+
+
+def test_wins(store):
+    assert store.add_win("  خلصت مشروع رغم الضغط ")
+    assert not store.add_win("خلصت مشروع رغم الضغط")   # مكرر
+    assert not store.add_win("   ")
+    assert store.data["wins"][0]["text"] == "خلصت مشروع رغم الضغط"
+    assert store.delete_win(0) and not store.delete_win(5)
+    for i in range(70):
+        store.add_win(f"نجاح {i}")
+    assert len(store.data["wins"]) == 60
+
+
+def test_period_notes_and_values(store, clock):
+    assert store.period_note("m") == ""
+    assert store.save_period_note("m", "تعلمت الصبر")
+    assert store.period_note("m") == "تعلمت الصبر"
+    assert not store.save_period_note("x", "؟")
+    clock.advance(days=40)
+    assert store.period_note("m") == ""
+    assert store.past_period_notes("m") == [("2026-11", "تعلمت الصبر")]
+    assert not store.set_values("  \n ")
+    assert store.set_values("الصدق\nالصبر\nالتعلم\nرابعة تنقص")
+    assert store.values_items == ["الصدق", "الصبر", "التعلم"]
+    assert not store.values_due()
+    clock.advance(days=31)
+    assert store.values_due()
+
+
+def test_streak_is_gentle(store, clock):
+    assert store.streak() == 0
+    store.complete_today()
+    assert store.streak() == 1
+    clock.advance(days=1)
+    assert store.streak() == 1          # اليوم لسا ما سويتي فيه شي: ما انكسرت
+    store.complete_today()
+    assert store.streak() == 2
+    clock.advance(days=3)
+    assert store.streak() == 0
+
+
+def test_search(store):
+    store.add_thought("ما أقدر أخلص شي", "", "أقدر أبدأ بشوي", "افتح الملف")
+    store.add_thought("أنا فاشلة", "", "", "")
+    assert len(store.search_thoughts("فاشلة")) == 1
+    assert store.search_thoughts("") == []
+    assert len(store.search_achievements("فكرة")) == 1
+
+
+def test_backup_roundtrip_and_validation(tmp_path, clock):
+    a = Store(tmp_path / "a.json", now=clock)
+    a.finish_onboarding("سارة", FOCUSES[1])
+    a.complete_today()
+    a.add_win("نجاح")
+    a.set_dark(True)
+    a.set_pin("1234")
+    text = a.export_json()
+    assert "pin_hash" not in text and "1234" not in text
+    b = Store(tmp_path / "b.json", now=clock)
+    ok, msg = b.import_json(text)
+    assert ok and b.name == "سارة" and b.focus == FOCUSES[1]
+    assert len(b.achievements) == 1 and b.data["wins"][0]["text"] == "نجاح" and b.data["dark"] is True
+    assert not b.has_pin                              # الرمز ما ينتقل
+    assert not b.import_json("")[0]
+    assert not b.import_json("not json")[0]
+    assert not b.import_json('{"app": "other", "data": {}}')[0]
+    bad = '{"app":"khatwa","version":1,"data":{"achievements":[{"title":1}],"moods":[{"mood":9,"energy":1,"at":"2026-01-01"}],"name":5}}'
+    ok, _ = b.import_json(bad)
+    assert ok and b.achievements == [] and b.data["moods"] == []
+    assert not b.import_json("x" * 2_100_000)[0]
